@@ -434,3 +434,27 @@
 &sdhci {
 	/delete-property/ disable-cqe;
 };
+
+/* Match the original SD socket drive strengths without changing pin mux. */
+&sdmmc_bus1 {
+	rockchip,pins = <4 RK_PB0 1 &pcfg_pull_up_8ma>;
+};
+
+&sdmmc_bus4 {
+	rockchip,pins = <4 RK_PB0 1 &pcfg_pull_up_8ma>,
+			<4 RK_PB1 1 &pcfg_pull_up_8ma>,
+			<4 RK_PB2 1 &pcfg_pull_up_8ma>,
+			<4 RK_PB3 1 &pcfg_pull_up_8ma>;
+};
+
+&sdmmc_clk {
+	rockchip,pins = <4 RK_PB4 1 &pcfg_pull_none_12ma>;
+};
+
+&sdmmc_cmd {
+	rockchip,pins = <4 RK_PB5 1 &pcfg_pull_up_8ma>;
+};
+
+&sdmmc_wp {
+	rockchip,pins = <0 RK_PB0 1 &pcfg_pull_up_8ma>;
+};
