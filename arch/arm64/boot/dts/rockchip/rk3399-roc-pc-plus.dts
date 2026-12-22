@@ -231,3 +231,8 @@
 	clock-names = "aclk_rga", "hclk_rga", "clk_rga";
 	status = "okay";
 };
+
+&gpu {
+	compatible = "rockchip,rk3399-mali", "arm,mali-t860";
+	status = "okay";
+};
