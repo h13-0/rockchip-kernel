@@ -420,3 +420,12 @@
 	d-cache-sets = <256>;
 	next-level-cache = <&p1_l2_b>;
 };
+
+/* The soc_thermal label resolves to cpu-thermal. These are name lookups. */
+&rockchip_system_monitor {
+	rockchip,thermal-zone = "cpu-thermal";
+};
+
+&gpu_opp_table {
+	rockchip,thermal-zone = "gpu-thermal";
+};
