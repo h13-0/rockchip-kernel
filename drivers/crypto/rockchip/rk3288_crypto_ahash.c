@@ -29,17 +29,21 @@ static int rk_hash_nents(struct ahash_request *req)
 {
 	struct scatterlist *sg;
 	unsigned int left = req->nbytes;
+	bool fallback = false;
 	int nents = 0;
 
 	for (sg = req->src; sg && left; sg = sg_next(sg)) {
 		if (!IS_ALIGNED(sg->offset | sg->length, sizeof(u32)) ||
 		    !sg->length || sg->length > left)
-			return 0;
-		left -= sg->length;
+			fallback = true;
+		left -= min(left, sg->length);
 		nents++;
 	}
 
-	return left ? -EINVAL : nents;
+	if (left)
+		return -EINVAL;
+
+	return fallback ? 0 : nents;
 }
 
 static int rk_ahash_digest_fb(struct ahash_request *areq)
