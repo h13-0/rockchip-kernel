@@ -302,7 +302,8 @@ static int rk_cipher_run(struct crypto_engine *engine, void *async_req)
 	struct crypto_skcipher *tfm = crypto_skcipher_reqtfm(areq);
 	struct rk_cipher_rctx *rctx = skcipher_request_ctx(areq);
 	struct scatterlist *sgs, *sgd;
-	int err = 0;
+	enum dma_data_direction dir;
+	int err;
 	int ivsize = crypto_skcipher_ivsize(tfm);
 	int offset;
 	u8 iv[AES_BLOCK_SIZE];
@@ -321,8 +322,7 @@ static int rk_cipher_run(struct crypto_engine *engine, void *async_req)
 	algt->stat_req++;
 	rkc->nreq++;
 
-	ivsize = crypto_skcipher_ivsize(tfm);
-	if (areq->iv && crypto_skcipher_ivsize(tfm) > 0) {
+	if (areq->iv && ivsize > 0) {
 		if (rctx->mode & RK_CRYPTO_DEC) {
 			offset = areq->cryptlen - ivsize;
 			scatterwalk_map_and_copy(rctx->backup_iv, areq->src,
@@ -344,25 +344,17 @@ static int rk_cipher_run(struct crypto_engine *engine, void *async_req)
 			offset = sgs->length - ivsize;
 			scatterwalk_map_and_copy(biv, sgs, offset, ivsize, 0);
 		}
-		if (sgs == sgd) {
-			err = dma_map_sg(rkc->dev, sgs, 1, DMA_BIDIRECTIONAL);
-			if (err <= 0) {
-				err = -EINVAL;
-				goto theend_iv;
-			}
-		} else {
-			err = dma_map_sg(rkc->dev, sgs, 1, DMA_TO_DEVICE);
-			if (err <= 0) {
-				err = -EINVAL;
-				goto theend_iv;
-			}
-			err = dma_map_sg(rkc->dev, sgd, 1, DMA_FROM_DEVICE);
-			if (err <= 0) {
-				err = -EINVAL;
-				goto theend_sgs;
-			}
+		dir = sgs == sgd ? DMA_BIDIRECTIONAL : DMA_TO_DEVICE;
+		if (!dma_map_sg(rkc->dev, sgs, 1, dir)) {
+			err = -ENOMEM;
+			break;
 		}
-		err = 0;
+		if (sgs != sgd && !dma_map_sg(rkc->dev, sgd, 1, DMA_FROM_DEVICE)) {
+			dma_unmap_sg(rkc->dev, sgs, 1, dir);
+			err = -ENOMEM;
+			break;
+		}
+
 		mutex_lock(&rkc->lock);
 		rk_cipher_hw_init(rkc, areq);
 		if (ivsize) {
@@ -372,25 +364,18 @@ static int rk_cipher_run(struct crypto_engine *engine, void *async_req)
 				memcpy_toio(rkc->reg + RK_CRYPTO_AES_IV_0, ivtouse, ivsize);
 		}
 		reinit_completion(&rkc->complete);
-		rkc->status = 0;
 
 		todo = min(sg_dma_len(sgs), len);
 		len -= todo;
 		crypto_dma_start(rkc, sgs, sgd, todo / 4);
-		wait_for_completion_interruptible_timeout(&rkc->complete,
-							  msecs_to_jiffies(2000));
+		err = rk_crypto_wait_dma(rkc);
 		mutex_unlock(&rkc->lock);
-		if (!rkc->status) {
-			dev_err(rkc->dev, "DMA timeout\n");
-			err = -EFAULT;
-			goto theend;
-		}
-		if (sgs == sgd) {
-			dma_unmap_sg(rkc->dev, sgs, 1, DMA_BIDIRECTIONAL);
-		} else {
-			dma_unmap_sg(rkc->dev, sgs, 1, DMA_TO_DEVICE);
+
+		if (sgs != sgd)
 			dma_unmap_sg(rkc->dev, sgd, 1, DMA_FROM_DEVICE);
-		}
+		dma_unmap_sg(rkc->dev, sgs, 1, dir);
+		if (err)
+			break;
 		if (rctx->mode & RK_CRYPTO_DEC) {
 			memcpy(iv, biv, ivsize);
 			ivtouse = iv;
@@ -403,47 +388,33 @@ static int rk_cipher_run(struct crypto_engine *engine, void *async_req)
 		sgd = sg_next(sgd);
 	}
 
-	if (areq->iv && ivsize > 0) {
+	if (!err && areq->iv && ivsize > 0) {
 		offset = areq->cryptlen - ivsize;
 		if (rctx->mode & RK_CRYPTO_DEC) {
 			memcpy(areq->iv, rctx->backup_iv, ivsize);
-			memzero_explicit(rctx->backup_iv, ivsize);
 		} else {
 			scatterwalk_map_and_copy(areq->iv, areq->dst, offset,
 						 ivsize, 0);
 		}
 	}
 
-theend:
+	memzero_explicit(rctx->backup_iv, sizeof(rctx->backup_iv));
 	pm_runtime_put_autosuspend(rkc->dev);
 
 	local_bh_disable();
 	crypto_finalize_skcipher_request(engine, areq, err);
 	local_bh_enable();
 	return 0;
-
-theend_sgs:
-	if (sgs == sgd) {
-		dma_unmap_sg(rkc->dev, sgs, 1, DMA_BIDIRECTIONAL);
-	} else {
-		dma_unmap_sg(rkc->dev, sgs, 1, DMA_TO_DEVICE);
-		dma_unmap_sg(rkc->dev, sgd, 1, DMA_FROM_DEVICE);
-	}
-theend_iv:
-	return err;
 }
 
 static int rk_cipher_tfm_init(struct crypto_skcipher *tfm)
 {
 	struct rk_cipher_ctx *ctx = crypto_skcipher_ctx(tfm);
 	const char *name = crypto_tfm_alg_name(&tfm->base);
-	struct skcipher_alg *alg = crypto_skcipher_alg(tfm);
-	struct rk_crypto_tmp *algt = container_of(alg, struct rk_crypto_tmp, alg.skcipher.base);
 
 	ctx->fallback_tfm = crypto_alloc_skcipher(name, 0, CRYPTO_ALG_NEED_FALLBACK);
 	if (IS_ERR(ctx->fallback_tfm)) {
-		dev_err(algt->dev->dev, "ERROR: Cannot allocate fallback for %s %ld\n",
-			name, PTR_ERR(ctx->fallback_tfm));
+		pr_err("rk3399-crypto: no fallback for %s: %pe\n", name, ctx->fallback_tfm);
 		return PTR_ERR(ctx->fallback_tfm);
 	}
 
