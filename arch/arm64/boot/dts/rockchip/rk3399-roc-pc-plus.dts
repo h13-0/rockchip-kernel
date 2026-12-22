@@ -223,3 +223,11 @@
 &vpu_mmu { status = "okay"; };
 &rkvdec { status = "okay"; };
 &vdec_mmu { status = "okay"; };
+
+&rga {
+	compatible = "rockchip,rga2";
+	dev_mode = <1>;
+	reg = <0x0 0xff680000 0x0 0x1000>;
+	clock-names = "aclk_rga", "hclk_rga", "clk_rga";
+	status = "okay";
+};
