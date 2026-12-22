@@ -124,6 +124,19 @@ static void rockchip_fbdev_unregister(struct drm_client_dev *client)
 {
 	struct drm_fb_helper *helper = drm_fb_helper_from_client(client);
 	struct rockchip_drm_private *priv = client->dev->dev_private;
+	struct drm_mode_set *modeset;
+
+	/*
+	 * DW HDMI tears down its embedded connector at component unbind.
+	 * An open fb or mapping can keep the client alive past that point.
+	 * Drop the display routes now, leaving the framebuffer mapped.
+	 */
+	mutex_lock(&client->modeset_mutex);
+	drm_client_for_each_modeset(modeset, client) {
+		while (modeset->num_connectors)
+			drm_connector_put(modeset->connectors[--modeset->num_connectors]);
+	}
+	mutex_unlock(&client->modeset_mutex);
 
 	priv->fbdev_helper = NULL;
 	if (helper->info)
