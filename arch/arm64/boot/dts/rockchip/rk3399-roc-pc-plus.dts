@@ -429,3 +429,8 @@
 &gpu_opp_table {
 	rockchip,thermal-zone = "gpu-thermal";
 };
+
+/* Restore the board's queued transfers. Keep direct commands disabled. */
+&sdhci {
+	/delete-property/ disable-cqe;
+};
