@@ -1,0 +1,65 @@
+.. SPDX-License-Identifier: GPL-2.0-only
+
+======================================
+Firefly ROC-RK3399-PC Plus (Station P1)
+======================================
+
+This board series is based on Rockchip develop-6.12 at
+470f9dccbdc42e7b8a824d0a5c5640a10e9457d2. It reconstructs the changes
+from board snapshots. The first two commits identify the Armbian patch
+blobs. They are distribution patches, not mainline Linux releases.
+Use the branch tip for hardware testing. Intermediate commits include
+unconnected driver sources and intermediate fixes.
+
+Build
+=====
+
+Use an AArch64 cross compiler (tested with GCC 13.3) and a separate
+output directory per configuration. Run from the kernel source root::
+
+  export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- LOCALVERSION=''
+  out="$PWD/../out-p1"
+  make O="$out" rockchip_linux_defconfig
+  cfg=arch/arm64/configs
+  scripts/kconfig/merge_config.sh -m -O "$out" "$out/.config" \
+      "$cfg/rockchip_linux_docker.config" "$cfg/station_p1.config"
+  make O="$out" olddefconfig
+  make O="$out" -j6 rockchip/rk3399-roc-pc-plus.dtb
+  wifi=drivers/net/wireless/rockchip_wlan/rkwifi/bcmdhd
+  make O="$out" -j6 BCMDHD_ROOT="$wifi" Image modules
+  make O="$out" BCMDHD_ROOT="$wifi" INSTALL_MOD_PATH="$out/stage" \
+      INSTALL_MOD_STRIP=1 modules_install
+
+For the debug build append arch/arm64/configs/station_p1_debug.config
+to the merge command in a fresh output directory. The fragment changes
+the kernel release. Use the matching modules and generate the initramfs
+on the target system. Bootloader, firmware and MPP userspace are separate.
+
+IEP regression checks
+=====================
+
+Build the media selftests or compile rockchip_iep.c with the target
+compiler. Pass the video node named rockchip-iep. Without an argument the
+test skips. On the target, for example::
+
+  dev=/dev/video0
+  ./rockchip_iep "$dev"
+  BT=1 ./rockchip_iep "$dev"
+  HD=1 ./rockchip_iep "$dev"
+  HD=1 BT=1 ./rockchip_iep "$dev"
+  ./rockchip_iep "$dev" output
+  ./rockchip_iep "$dev" capture
+  ./rockchip_iep "$dev" release
+
+Repeat the sequence and check kernel messages for atomic sleep, DMA,
+IOMMU and reference warnings. The brightness check uses synthetic fields.
+It does not validate all output pixels or inject a real bus stall.
+
+Board checks
+============
+
+Check the GPU and MPP nodes, both CPU policies, the two L2 cache domains
+and the eMMC CQE state. Confirm SDMMC pinmux after boot. With HDMI
+connected, check fbdev readback and inspect kernel messages after DRM
+rebinding on an isolated test system. Compare kernel build IDs and image
+digests as well as the release string when testing successive builds.
