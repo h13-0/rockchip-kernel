@@ -4,6 +4,7 @@ obj-y += avsp/
 obj-y += cif/
 obj-y += fec/
 obj-y += flexbus_cif/
+obj-y += iep/
 obj-y += isp1/
 obj-y += isp/
 obj-y += ispp/
