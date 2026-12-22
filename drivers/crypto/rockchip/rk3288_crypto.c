@@ -43,7 +43,7 @@ struct rk_crypto_info *get_rk_crypto(void)
 	return first;
 }
 
-static const struct rk_variant rk3288_variant = {
+static const struct rk_variant __maybe_unused rk3288_variant = {
 	.num_clks = 4,
 	.rkclks = {
 		{ "sclk", 150000000},
@@ -51,7 +51,7 @@ static const struct rk_variant rk3288_variant = {
 	.trng = false,
 };
 
-static const struct rk_variant rk3328_variant = {
+static const struct rk_variant __maybe_unused rk3328_variant = {
 	.num_clks = 3,
 	.trng = false,
 };
@@ -307,12 +307,6 @@ static void rk_crypto_unregister(void)
 }
 
 static const struct of_device_id crypto_of_id_table[] = {
-	{ .compatible = "rockchip,rk3288-crypto",
-	  .data = &rk3288_variant,
-	},
-	{ .compatible = "rockchip,rk3328-crypto",
-	  .data = &rk3328_variant,
-	},
 	{ .compatible = "rockchip,rk3399-crypto",
 	  .data = &rk3399_variant,
 	},
@@ -385,6 +379,7 @@ static int rk_crypto_probe(struct platform_device *pdev)
 
 	crypto_engine_start(crypto_info->engine);
 	init_completion(&crypto_info->complete);
+	mutex_init(&crypto_info->lock);
 
 	err = rk_crypto_pm_init(crypto_info);
 	if (err)
@@ -404,7 +399,7 @@ static int rk_crypto_probe(struct platform_device *pdev)
 		}
 #ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_TRNG
 		if (crypto_info->variant->trng)
-			rk3288_hwrng_register(crypto_info);
+			crypto_info->rng_registered = !rk3288_hwrng_register(crypto_info);
 #endif
 
 		register_debugfs(crypto_info);
@@ -413,6 +408,9 @@ static int rk_crypto_probe(struct platform_device *pdev)
 	return 0;
 
 err_register_alg:
+	spin_lock_bh(&rocklist.lock);
+	list_del(&crypto_info->list);
+	spin_unlock_bh(&rocklist.lock);
 	rk_crypto_pm_exit(crypto_info);
 err_pm:
 	crypto_engine_exit(crypto_info->engine);
@@ -426,6 +424,10 @@ static void rk_crypto_remove(struct platform_device *pdev)
 	struct rk_crypto_info *crypto_tmp = platform_get_drvdata(pdev);
 	struct rk_crypto_info *first;
 
+#ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_TRNG
+	if (crypto_tmp->rng_registered)
+		rk3288_hwrng_unregister(crypto_tmp);
+#endif
 	spin_lock_bh(&rocklist.lock);
 	list_del(&crypto_tmp->list);
 	first = list_first_entry_or_null(&rocklist.dev_list,
@@ -436,10 +438,7 @@ static void rk_crypto_remove(struct platform_device *pdev)
 #ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_DEBUG
 		debugfs_remove_recursive(rocklist.dbgfs_dir);
 #endif
-#ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_TRNG
-		if (crypto_tmp->variant->trng)
-			rk3288_hwrng_unregister(crypto_tmp);
-#endif
+
 
 		rk_crypto_unregister();
 	}

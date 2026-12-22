@@ -272,6 +272,7 @@ static int rk_hash_run(struct crypto_engine *engine, void *breq)
 	if (err)
 		return err;
 
+	mutex_lock(&rkc->lock);
 	err = rk_hash_prepare(engine, breq);
 	if (err)
 		goto theend;
@@ -296,7 +297,6 @@ static int rk_hash_run(struct crypto_engine *engine, void *breq)
 		goto theend;
 	}
 
-	mutex_lock(&rkc->lock);
 	rk_ahash_reg_init(areq, rkc);
 
 	while (sg) {
