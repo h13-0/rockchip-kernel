@@ -51,17 +51,18 @@ static int rk3288_trng_read(struct hwrng *hwrng, void *data, size_t max, bool wa
 		goto readfail;
 	}
 
-	for (i = 0; i < todo / 4; i++) {
-		v = readl(rk->reg + RK_CRYPTO_TRNG_DOUT_0 + i * 4);
-		put_unaligned_le32(v, data + i * 4);
+	for (i = 0; i < DIV_ROUND_UP(todo, 4); i++) {
+		__le32 word = cpu_to_le32(readl(rk->reg + RK_CRYPTO_TRNG_DOUT_0 + i * 4));
+
+		memcpy(data + i * 4, &word, min_t(size_t, 4, todo - i * 4));
 	}
 
 	err = todo;
 
+readfail:
 	v = HIWORD_UPDATE(0, RK_CRYPTO_TRNG_START, 0);
 	CRYPTO_WRITE(rk, RK_CRYPTO_CTRL, v);
 
-readfail:
 	mutex_unlock(&rk->lock);
 
 	pm_runtime_put(rk->dev);
