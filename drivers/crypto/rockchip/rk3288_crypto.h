@@ -283,7 +283,7 @@ extern struct rk_crypto_tmp rk_ahash_sha1;
 extern struct rk_crypto_tmp rk_ahash_sha256;
 extern struct rk_crypto_tmp rk_ahash_md5;
 
-struct rk_crypto_info *get_rk_crypto(void);
+int rk_crypto_enqueue(struct crypto_async_request *req, struct rk_crypto_info **dev);
 int rk_crypto_wait_dma(struct rk_crypto_info *rk);
 void rk_crypto_reset(struct rk_crypto_info *rk);
 int rk3288_hwrng_register(struct rk_crypto_info *rk);

@@ -205,8 +205,6 @@ static int rk_ahash_export(struct ahash_request *req, void *out)
 static int rk_ahash_digest(struct ahash_request *req)
 {
 	struct rk_ahash_rctx *rctx = ahash_request_ctx(req);
-	struct rk_crypto_info *dev;
-	struct crypto_engine *engine;
 
 	if (rk_ahash_need_fallback(req))
 		return rk_ahash_digest_fb(req);
@@ -214,12 +212,7 @@ static int rk_ahash_digest(struct ahash_request *req)
 	if (!req->nbytes)
 		return zero_message_process(req);
 
-	dev = get_rk_crypto();
-
-	rctx->dev = dev;
-	engine = dev->engine;
-
-	return crypto_transfer_hash_request_to_engine(engine, req);
+	return rk_crypto_enqueue(&req->base, &rctx->dev);
 }
 
 static void crypto_ahash_dma_start(struct rk_crypto_info *dev, struct scatterlist *sg)

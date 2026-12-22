@@ -31,16 +31,25 @@ static struct rockchip_ip rocklist = {
 	.lock = __SPIN_LOCK_UNLOCKED(rocklist.lock),
 };
 
-struct rk_crypto_info *get_rk_crypto(void)
-{
-	struct rk_crypto_info *first;
+/* Serialize first registration and last removal across both instances. */
+static DEFINE_MUTEX(rk_crypto_devs_lock);
 
-	spin_lock_bh(&rocklist.lock);
-	first = list_first_entry_or_null(&rocklist.dev_list,
-					 struct rk_crypto_info, list);
+int rk_crypto_enqueue(struct crypto_async_request *req, struct rk_crypto_info **dev)
+{
+	struct rk_crypto_info *rk;
+
+	/* Removal must not start draining the engine until enqueue returns. */
+	guard(spinlock_bh)(&rocklist.lock);
+	rk = list_first_entry_or_null(&rocklist.dev_list, struct rk_crypto_info, list);
+	if (!rk)
+		return -ENODEV;
+
 	list_rotate_left(&rocklist.dev_list);
-	spin_unlock_bh(&rocklist.lock);
-	return first;
+	*dev = rk;
+	if (crypto_tfm_alg_type(req->tfm) == CRYPTO_ALG_TYPE_AHASH)
+		return crypto_transfer_hash_request_to_engine(rk->engine, ahash_request_cast(req));
+
+	return crypto_transfer_skcipher_request_to_engine(rk->engine, skcipher_request_cast(req));
 }
 
 /*
@@ -342,6 +351,7 @@ static int rk_crypto_probe(struct platform_device *pdev)
 	if (err)
 		goto err_pm;
 
+	mutex_lock(&rk_crypto_devs_lock);
 	spin_lock_bh(&rocklist.lock);
 	first = list_first_entry_or_null(&rocklist.dev_list,
 					 struct rk_crypto_info, list);
@@ -360,6 +370,7 @@ static int rk_crypto_probe(struct platform_device *pdev)
 
 		register_debugfs(crypto_info);
 	}
+	mutex_unlock(&rk_crypto_devs_lock);
 
 	return 0;
 
@@ -367,7 +378,10 @@ err_register_alg:
 	spin_lock_bh(&rocklist.lock);
 	list_del(&crypto_info->list);
 	spin_unlock_bh(&rocklist.lock);
+	mutex_unlock(&rk_crypto_devs_lock);
+	crypto_engine_exit(crypto_info->engine);
 	rk_crypto_pm_exit(crypto_info);
+	goto err_crypto;
 err_pm:
 	crypto_engine_exit(crypto_info->engine);
 err_crypto:
@@ -380,6 +394,7 @@ static void rk_crypto_remove(struct platform_device *pdev)
 	struct rk_crypto_info *crypto_tmp = platform_get_drvdata(pdev);
 	struct rk_crypto_info *first;
 
+	guard(mutex)(&rk_crypto_devs_lock);
 #ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_TRNG
 	if (crypto_tmp->rng_registered)
 		rk3288_hwrng_unregister(crypto_tmp);
