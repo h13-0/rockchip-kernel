@@ -253,6 +253,7 @@ static void iep_start_frame(void *priv)
 
 	if (IEP_DEIN_OUT_MODE_FRAMES(dein_mode) == IEP_DEIN_OUT_FRAMES_2) {
 		v4l2_m2m_buf_copy_metadata(ctx->prev_src_buf, dst, true);
+		dst->field = V4L2_FIELD_NONE;
 
 		iep_write(iep, IEP_DEIN_OUT_IMG0_Y(ctx->field_bff), addr);
 
@@ -269,6 +270,8 @@ static void iep_start_frame(void *priv)
 	}
 
 	v4l2_m2m_buf_copy_metadata(src, dst, true);
+
+	dst->field = V4L2_FIELD_NONE;
 
 	iep_write(iep, IEP_DEIN_OUT_IMG1_Y(ctx->field_bff), addr);
 
