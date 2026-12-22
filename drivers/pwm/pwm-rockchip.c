@@ -2552,7 +2552,8 @@ static int rockchip_pwm_probe(struct platform_device *pdev)
 			return dev_err_probe(&pdev->dev, PTR_ERR(pc->clk_osc),
 					     "Can't get OSC clk\n");
 	} else {
-		pc->pclk = pc->clk;
+		/* Probe drops the bus and functional clock references separately. */
+		pc->pclk = devm_clk_get_enabled(&pdev->dev, NULL);
 	}
 
 	if (IS_ERR(pc->pclk))
