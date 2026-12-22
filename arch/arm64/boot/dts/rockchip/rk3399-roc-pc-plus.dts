@@ -458,3 +458,8 @@
 &sdmmc_wp {
 	rockchip,pins = <0 RK_PB0 1 &pcfg_pull_up_8ma>;
 };
+
+/* DDR monitoring only. No DMC or DDR frequency change. */
+&dfi {
+	status = "okay";
+};
