@@ -2,5 +2,6 @@
 #
 CFLAGS += -I../ $(KHDR_INCLUDES)
 TEST_GEN_PROGS := media_device_test media_device_open video_device_test
+TEST_GEN_PROGS += rockchip_iep
 
 include ../lib.mk
