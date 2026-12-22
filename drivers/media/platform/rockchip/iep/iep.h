@@ -56,17 +56,7 @@ struct iep_ctx {
 	struct iep_frm_fmt src_fmt;
 	struct iep_frm_fmt dst_fmt;
 
-	struct vb2_v4l2_buffer	*prev_src_buf;
-	struct vb2_v4l2_buffer	*dst0_buf;
-	struct vb2_v4l2_buffer	*dst1_buf;
-
 	u32 dst_sequence;
-
-	/* bff = bottom field first */
-	bool field_order_bff;
-	bool field_bff;
-
-	unsigned int dst_buffs_done;
 
 	struct work_struct job_work;
 	bool job_abort;

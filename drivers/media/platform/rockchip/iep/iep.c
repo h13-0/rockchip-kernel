@@ -91,30 +91,6 @@ static struct iep_fmt *iep_fmt_find(u32 fourcc)
 	return NULL;
 }
 
-static struct vb2_v4l2_buffer *iep_m2m_next_dst_buf(struct iep_ctx *ctx)
-{
-	struct vb2_v4l2_buffer *dst_buf = v4l2_m2m_next_dst_buf(ctx->fh.m2m_ctx);
-
-	dst_buf->sequence = ctx->dst_sequence++;
-
-	return dst_buf;
-}
-
-static void iep_m2m_dst_bufs_done(struct iep_ctx *ctx, enum vb2_buffer_state state)
-{
-	if (ctx->dst0_buf) {
-		v4l2_m2m_buf_done(ctx->dst0_buf, state);
-		ctx->dst_buffs_done++;
-		ctx->dst0_buf = NULL;
-	}
-
-	if (ctx->dst1_buf) {
-		v4l2_m2m_buf_done(ctx->dst1_buf, state);
-		ctx->dst_buffs_done++;
-		ctx->dst1_buf = NULL;
-	}
-}
-
 static void iep_setup_formats(struct iep_ctx *ctx)
 {
 	/* setup src dimensions */
@@ -169,17 +145,12 @@ static void iep_init(struct rockchip_iep *iep)
 	iep_dein_init(iep);
 }
 
-static void iep_start_frame(struct iep_ctx *ctx)
+static void iep_start_field(struct iep_ctx *ctx, struct vb2_v4l2_buffer *src,
+			    struct vb2_v4l2_buffer *dst, bool bottom)
 {
 	struct rockchip_iep *iep = ctx->iep;
-	struct vb2_v4l2_buffer *src, *dst;
-	unsigned int dein_mode;
+	unsigned int dein_mode = bottom ? IEP_DEIN_MODE_I2O1B : IEP_DEIN_MODE_I2O1T;
 	dma_addr_t addr;
-
-	if (ctx->prev_src_buf)
-		dein_mode = IEP_DEIN_MODE_I4O2;
-	else
-		dein_mode = ctx->field_bff ? IEP_DEIN_MODE_I2O1B : IEP_DEIN_MODE_I2O1T;
 
 	iep_shadow_mod(iep, IEP_CONFIG0, IEP_RAW_CONFIG0,
 		       IEP_DEIN_MODE_MASK, IEP_DEIN_MODE(dein_mode));
@@ -188,62 +159,36 @@ static void iep_start_frame(struct iep_ctx *ctx)
 	iep_write(iep, IEP_CONFIG_DONE, 1);
 
 	/* setup src buff(s)/addresses */
-	src = v4l2_m2m_next_src_buf(ctx->fh.m2m_ctx);
 	addr = vb2_dma_contig_plane_dma_addr(&src->vb2_buf, 0);
 
-	iep_write(iep, IEP_DEIN_IN_IMG0_Y(ctx->field_bff), addr);
+	iep_write(iep, IEP_DEIN_IN_IMG0_Y(bottom), addr);
 
-	iep_write(iep, IEP_DEIN_IN_IMG0_CBCR(ctx->field_bff),
+	iep_write(iep, IEP_DEIN_IN_IMG0_CBCR(bottom),
 		  addr + ctx->src_fmt.y_stride);
 
-	iep_write(iep, IEP_DEIN_IN_IMG0_CR(ctx->field_bff),
+	iep_write(iep, IEP_DEIN_IN_IMG0_CR(bottom),
 		  addr + ctx->src_fmt.uv_stride);
 
-	if (IEP_DEIN_IN_MODE_FIELDS(dein_mode) == IEP_DEIN_IN_FIELDS_4)
-		addr = vb2_dma_contig_plane_dma_addr(&ctx->prev_src_buf->vb2_buf, 0);
+	iep_write(iep, IEP_DEIN_IN_IMG1_Y(bottom), addr);
 
-	iep_write(iep, IEP_DEIN_IN_IMG1_Y(ctx->field_bff), addr);
-
-	iep_write(iep, IEP_DEIN_IN_IMG1_CBCR(ctx->field_bff),
+	iep_write(iep, IEP_DEIN_IN_IMG1_CBCR(bottom),
 		  addr + ctx->src_fmt.y_stride);
 
-	iep_write(iep, IEP_DEIN_IN_IMG1_CR(ctx->field_bff),
+	iep_write(iep, IEP_DEIN_IN_IMG1_CR(bottom),
 		  addr + ctx->src_fmt.uv_stride);
 
-	/* setup dst buff(s)/addresses */
-	dst = iep_m2m_next_dst_buf(ctx);
 	addr = vb2_dma_contig_plane_dma_addr(&dst->vb2_buf, 0);
-
-	if (IEP_DEIN_OUT_MODE_FRAMES(dein_mode) == IEP_DEIN_OUT_FRAMES_2) {
-		v4l2_m2m_buf_copy_metadata(ctx->prev_src_buf, dst, true);
-		dst->field = V4L2_FIELD_NONE;
-
-		iep_write(iep, IEP_DEIN_OUT_IMG0_Y(ctx->field_bff), addr);
-
-		iep_write(iep, IEP_DEIN_OUT_IMG0_CBCR(ctx->field_bff),
-			  addr + ctx->dst_fmt.y_stride);
-
-		iep_write(iep, IEP_DEIN_OUT_IMG0_CR(ctx->field_bff),
-			  addr + ctx->dst_fmt.uv_stride);
-
-		ctx->dst0_buf = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
-
-		dst = iep_m2m_next_dst_buf(ctx);
-		addr = vb2_dma_contig_plane_dma_addr(&dst->vb2_buf, 0);
-	}
-
+	dst->sequence = ctx->dst_sequence++;
 	v4l2_m2m_buf_copy_metadata(src, dst, true);
 	dst->field = V4L2_FIELD_NONE;
 
-	iep_write(iep, IEP_DEIN_OUT_IMG1_Y(ctx->field_bff), addr);
+	iep_write(iep, IEP_DEIN_OUT_IMG1_Y(bottom), addr);
 
-	iep_write(iep, IEP_DEIN_OUT_IMG1_CBCR(ctx->field_bff),
+	iep_write(iep, IEP_DEIN_OUT_IMG1_CBCR(bottom),
 		  addr + ctx->dst_fmt.y_stride);
 
-	iep_write(iep, IEP_DEIN_OUT_IMG1_CR(ctx->field_bff),
+	iep_write(iep, IEP_DEIN_OUT_IMG1_CR(bottom),
 		  addr + ctx->dst_fmt.uv_stride);
-
-	ctx->dst1_buf = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
 
 	/* The OUTPUT stream holds the PM reference until job_finish. */
 	spin_lock_irq(&iep->irq_lock);
@@ -352,15 +297,6 @@ static void iep_queue_cleanup(struct vb2_queue *vq, u32 state)
 		if (vbuf)
 			v4l2_m2m_buf_done(vbuf, state);
 	} while (vbuf);
-
-	if (V4L2_TYPE_IS_OUTPUT(vq->type)) {
-		if (ctx->prev_src_buf) {
-			v4l2_m2m_buf_done(ctx->prev_src_buf, state);
-			ctx->prev_src_buf = NULL;
-		}
-	} else {
-		iep_m2m_dst_bufs_done(ctx, state);
-	}
 }
 
 static int iep_start_streaming(struct vb2_queue *vq, unsigned int count)
@@ -376,17 +312,7 @@ static int iep_start_streaming(struct vb2_queue *vq, unsigned int count)
 			goto err_runtime_get;
 		}
 
-		ctx->field_order_bff =
-			ctx->src_fmt.pix.field == V4L2_FIELD_INTERLACED_BT;
-		ctx->field_bff = ctx->field_order_bff;
-
 		ctx->dst_sequence = 0;
-
-		ctx->prev_src_buf = NULL;
-
-		ctx->dst0_buf = NULL;
-		ctx->dst1_buf = NULL;
-		ctx->dst_buffs_done = 0;
 	}
 
 	return 0;
@@ -918,43 +844,44 @@ static void iep_job_work(struct work_struct *work)
 {
 	struct iep_ctx *ctx = container_of(work, struct iep_ctx, job_work);
 	struct rockchip_iep *iep = ctx->iep;
-	enum vb2_buffer_state state = VB2_BUF_STATE_DONE;
-	struct vb2_v4l2_buffer *src;
+	struct v4l2_m2m_ctx *m2m = ctx->fh.m2m_ctx;
+	struct vb2_v4l2_buffer *src, *dst;
+	bool bottom = ctx->src_fmt.pix.field == V4L2_FIELD_INTERLACED_BT;
+	unsigned int i;
 	int ret = 0;
 
 	if (READ_ONCE(iep->offline))
 		goto error;
+
+	/*
+	 * I4O2 straddles a frame boundary and needs a final drain. M2M has
+	 * no lookahead here. Output both fields of this input in order.
+	 */
 	iep_setup_formats(ctx);
-	do {
+	src = v4l2_m2m_next_src_buf(m2m);
+	for (i = 0; i < 2; i++) {
 		if (READ_ONCE(ctx->job_abort)) {
-			state = VB2_BUF_STATE_ERROR;
+			ret = -ECANCELED;
 			break;
 		}
-		iep_start_frame(ctx);
+
+		dst = v4l2_m2m_next_dst_buf(m2m);
+		iep_start_field(ctx, src, dst, bottom);
 		ret = iep_wait_frame(iep);
 		if (ret == -EBUSY)
 			goto error;
-		if (ret || READ_ONCE(ctx->job_abort))
-			state = VB2_BUF_STATE_ERROR;
 
-		iep_m2m_dst_bufs_done(ctx, state);
-		ctx->field_bff = ctx->dst_buffs_done % 2 ?
-				 !ctx->field_order_bff : ctx->field_order_bff;
-	} while (state == VB2_BUF_STATE_DONE && ctx->dst_buffs_done < 2);
-
-	if (ctx->prev_src_buf)
-		v4l2_m2m_buf_done(ctx->prev_src_buf, state);
-	src = v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx);
-	if (state == VB2_BUF_STATE_ERROR) {
-		if (src)
-			v4l2_m2m_buf_done(src, state);
-		ctx->prev_src_buf = NULL;
-		ctx->field_bff = ctx->field_order_bff;
-	} else {
-		ctx->prev_src_buf = src;
+		if (READ_ONCE(ctx->job_abort))
+			ret = -ECANCELED;
+		v4l2_m2m_buf_done(v4l2_m2m_dst_buf_remove(m2m),
+				  ret ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
+		if (ret)
+			break;
+		bottom = !bottom;
 	}
-	ctx->dst_buffs_done = 0;
-	v4l2_m2m_job_finish(iep->m2m_dev, ctx->fh.m2m_ctx);
+	v4l2_m2m_buf_done(v4l2_m2m_src_buf_remove(m2m),
+			  ret ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
+	v4l2_m2m_job_finish(iep->m2m_dev, m2m);
 	return;
 
 error:
