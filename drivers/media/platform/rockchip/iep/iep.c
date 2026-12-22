@@ -973,16 +973,21 @@ static int iep_probe(struct platform_device *pdev)
 	spin_lock_init(&iep->irq_lock);
 	init_completion(&iep->frame_done);
 
-	iep->rst = of_reset_control_array_get_exclusive(iep->dev->of_node);
+	/* A previous instance can still own the resets after a failed fence. */
+	iep->rst = of_reset_control_array_get_exclusive_released(iep->dev->of_node);
 	if (IS_ERR(iep->rst)) {
 		ret = PTR_ERR(iep->rst);
 		goto err_free;
 	}
 
+	ret = reset_control_acquire(iep->rst);
+	if (ret)
+		goto err_reset;
+
 	/* IRQ is shared with IOMMU */
 	ret = request_irq(iep->irq, iep_isr, IRQF_SHARED, dev_name(iep->dev), iep);
 	if (ret)
-		goto err_reset;
+		goto err_release;
 
 	mutex_init(&iep->mutex);
 
@@ -1030,6 +1035,8 @@ err_v4l2:
 	v4l2_device_unregister(&iep->v4l2_dev);
 err_irq:
 	free_irq(iep->irq, iep);
+err_release:
+	reset_control_release(iep->rst);
 err_reset:
 	reset_control_put(iep->rst);
 err_free:
@@ -1060,6 +1067,7 @@ static void iep_remove(struct platform_device *pdev)
 	} else {
 		pm_runtime_get_noresume(iep->dev);
 		pm_runtime_put_sync_suspend(iep->dev);
+		reset_control_release(iep->rst);
 		reset_control_put(iep->rst);
 	}
 	pm_runtime_disable(iep->dev);
