@@ -569,7 +569,7 @@ static int iep_open(struct file *file)
 		goto err_free;
 	}
 
-	v4l2_fh_add(&ctx->fh, file);
+	v4l2_fh_add(&ctx->fh);
 
 	mutex_unlock(&iep->mutex);
 
@@ -590,7 +590,7 @@ static int iep_release(struct file *file)
 
 	mutex_lock(&iep->mutex);
 
-	v4l2_fh_del(&ctx->fh, file);
+	v4l2_fh_del(&ctx->fh);
 	v4l2_fh_exit(&ctx->fh);
 	v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
 	kfree(ctx);
