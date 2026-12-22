@@ -241,3 +241,58 @@
 &rk808 {
 	clock-output-names = "rk808-clkout1", "rk808-clkout2";
 };
+
+/* Station P1 thermal limits, cooling maps and nominal OPPs from the running Armbian DTB. */
+&cpu_thermal {
+	polling-delay-passive = <100>;
+	/delete-property/ sustainable-power;
+	cooling-maps {
+		/delete-node/ map2;
+		map0 {
+			/delete-property/ contribution;
+			trip = <&cpu_alert0>;
+			cooling-device = <&cpu_b0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
+					 <&cpu_b1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+		map1 {
+			/delete-property/ contribution;
+			trip = <&cpu_alert1>;
+			cooling-device = <&cpu_l0 2 THERMAL_NO_LIMIT>,
+					 <&cpu_l1 2 THERMAL_NO_LIMIT>,
+					 <&cpu_l2 2 THERMAL_NO_LIMIT>,
+					 <&cpu_l3 2 THERMAL_NO_LIMIT>,
+					 <&cpu_b0 3 THERMAL_NO_LIMIT>,
+					 <&cpu_b1 3 THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&cpu_alert0 { temperature = <85000>; };
+&cpu_alert1 { temperature = <90000>; };
+&cpu_crit { temperature = <95000>; };
+&gpu_crit { temperature = <95000>; };
+
+&gpu_thermal {
+	trips {
+		gpu_alert0: gpu_alert0 {
+			temperature = <75000>;
+			hysteresis = <2000>;
+			type = "passive";
+		};
+	};
+	cooling-maps {
+		map0 {
+			trip = <&gpu_alert0>;
+			cooling-device = <&gpu THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
+	};
+};
+
+&gpu { dynamic-power-coefficient = <2640>; };
+
+&gpu_opp_table {
+	opp-500000000 {
+		opp-hz = /bits/ 64 <500000000>;
+		opp-microvolt = <875000 875000 1150000>;
+	};
+};
