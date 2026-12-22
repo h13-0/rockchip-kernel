@@ -239,6 +239,7 @@ struct rk_ahash_ctx {
 struct rk_ahash_rctx {
 	struct rk_crypto_info		*dev;
 	u32				mode;
+	int nents;
 	int nrsg;
 	struct ahash_request		fallback_req;
 };

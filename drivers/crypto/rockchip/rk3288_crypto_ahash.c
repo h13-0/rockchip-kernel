@@ -24,21 +24,22 @@
  * so we put the fixed hash out when met zero message.
  */
 
-static bool rk_ahash_need_fallback(struct ahash_request *req)
+/* The DMA length is in words. Only map whole, aligned message segments. */
+static int rk_hash_nents(struct ahash_request *req)
 {
 	struct scatterlist *sg;
+	unsigned int left = req->nbytes;
+	int nents = 0;
 
-	sg = req->src;
-	while (sg) {
-		if (!IS_ALIGNED(sg->offset, sizeof(u32))) {
-			return true;
-		}
-		if (sg->length % 4) {
-			return true;
-		}
-		sg = sg_next(sg);
+	for (sg = req->src; sg && left; sg = sg_next(sg)) {
+		if (!IS_ALIGNED(sg->offset | sg->length, sizeof(u32)) ||
+		    !sg->length || sg->length > left)
+			return 0;
+		left -= sg->length;
+		nents++;
 	}
-	return false;
+
+	return left ? -EINVAL : nents;
 }
 
 static int rk_ahash_digest_fb(struct ahash_request *areq)
@@ -206,11 +207,14 @@ static int rk_ahash_digest(struct ahash_request *req)
 {
 	struct rk_ahash_rctx *rctx = ahash_request_ctx(req);
 
-	if (rk_ahash_need_fallback(req))
-		return rk_ahash_digest_fb(req);
-
 	if (!req->nbytes)
 		return zero_message_process(req);
+
+	rctx->nents = rk_hash_nents(req);
+	if (rctx->nents < 0)
+		return rctx->nents;
+	if (!rctx->nents)
+		return rk_ahash_digest_fb(req);
 
 	return rk_crypto_enqueue(&req->base, &rctx->dev);
 }
@@ -230,7 +234,7 @@ static int rk_hash_prepare(struct crypto_engine *engine, void *breq)
 	struct rk_crypto_info *rkc = rctx->dev;
 	int ret;
 
-	ret = dma_map_sg(rkc->dev, areq->src, sg_nents(areq->src), DMA_TO_DEVICE);
+	ret = dma_map_sg(rkc->dev, areq->src, rctx->nents, DMA_TO_DEVICE);
 	if (ret <= 0)
 		return -EINVAL;
 
@@ -245,7 +249,7 @@ static void rk_hash_unprepare(struct crypto_engine *engine, void *breq)
 	struct rk_ahash_rctx *rctx = ahash_request_ctx(areq);
 	struct rk_crypto_info *rkc = rctx->dev;
 
-	dma_unmap_sg(rkc->dev, areq->src, sg_nents(areq->src), DMA_TO_DEVICE);
+	dma_unmap_sg(rkc->dev, areq->src, rctx->nents, DMA_TO_DEVICE);
 }
 
 static int rk_hash_run(struct crypto_engine *engine, void *breq)
