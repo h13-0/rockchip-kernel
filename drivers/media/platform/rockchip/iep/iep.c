@@ -540,8 +540,8 @@ static int iep_open(struct file *file)
 	ctx->src_fmt.pix.height = IEP_DEFAULT_HEIGHT;
 	iep_prepare_format(&ctx->src_fmt.pix);
 	ctx->src_fmt.hw_fmt = &formats[0];
-	ctx->dst_fmt.y_stride = IEP_Y_STRIDE(ctx->src_fmt.pix.width, ctx->src_fmt.pix.height);
-	ctx->dst_fmt.uv_stride = IEP_UV_STRIDE(ctx->src_fmt.pix.width, ctx->src_fmt.pix.height,
+	ctx->src_fmt.y_stride = IEP_Y_STRIDE(ctx->src_fmt.pix.width, ctx->src_fmt.pix.height);
+	ctx->src_fmt.uv_stride = IEP_UV_STRIDE(ctx->src_fmt.pix.width, ctx->src_fmt.pix.height,
 					       ctx->src_fmt.hw_fmt->uv_factor);
 
 	/* default capture format */
@@ -576,6 +576,8 @@ static int iep_open(struct file *file)
 	return 0;
 
 err_free:
+	v4l2_fh_exit(&ctx->fh);
+	file->private_data = NULL;
 	kfree(ctx);
 	mutex_unlock(&iep->mutex);
 
@@ -684,6 +686,11 @@ static int iep_g_fmt_vid_out(struct file *file, void *priv,
 static int iep_try_fmt_vid_cap(struct file *file, void *priv,
 			       struct v4l2_format *f)
 {
+	struct iep_ctx *ctx = iep_file2ctx(file);
+
+	/* The capture buffer always has the source dimensions. */
+	f->fmt.pix.width = ctx->src_fmt.pix.width;
+	f->fmt.pix.height = ctx->src_fmt.pix.height;
 	f->fmt.pix.field = V4L2_FIELD_NONE;
 	iep_prepare_format(&f->fmt.pix);
 
@@ -719,6 +726,9 @@ static int iep_s_fmt_vid_out(struct file *file, void *priv,
 	if (vb2_is_busy(vq))
 		return -EBUSY;
 
+	if (vb2_is_busy(v4l2_m2m_get_vq(ctx->fh.m2m_ctx, V4L2_BUF_TYPE_VIDEO_CAPTURE)))
+		return -EBUSY;
+
 	ctx->src_fmt.pix = f->fmt.pix;
 	ctx->src_fmt.hw_fmt = iep_fmt_find(&f->fmt.pix);
 	ctx->src_fmt.y_stride = IEP_Y_STRIDE(f->fmt.pix.width, f->fmt.pix.height);
@@ -734,6 +744,7 @@ static int iep_s_fmt_vid_out(struct file *file, void *priv,
 	/* scaling is not supported */
 	ctx->dst_fmt.pix.width = f->fmt.pix.width;
 	ctx->dst_fmt.pix.height = f->fmt.pix.height;
+	iep_prepare_format(&ctx->dst_fmt.pix);
 	ctx->dst_fmt.y_stride = IEP_Y_STRIDE(f->fmt.pix.width, f->fmt.pix.height);
 	ctx->dst_fmt.uv_stride = IEP_UV_STRIDE(f->fmt.pix.width, f->fmt.pix.height,
 					       ctx->dst_fmt.hw_fmt->uv_factor);
