@@ -202,7 +202,7 @@ static void iep_init(struct rockchip_iep *iep)
 	iep_write(iep, IEP_FRM_CNT, 0);
 }
 
-static void iep_device_run(void *priv)
+static void iep_start_frame(void *priv)
 {
 	struct iep_ctx *ctx = priv;
 	struct rockchip_iep *iep = ctx->iep;
@@ -280,11 +280,22 @@ static void iep_device_run(void *priv)
 
 	ctx->dst1_buf = v4l2_m2m_dst_buf_remove(ctx->fh.m2m_ctx);
 
-	iep_mod(ctx->iep, IEP_INT, IEP_INT_FRAME_DONE_EN,
-		IEP_INT_FRAME_DONE_EN);
-
-	/* start HW */
+	/* The OUTPUT stream holds the PM reference until job_finish. */
+	spin_lock_irq(&iep->irq_lock);
+	reinit_completion(&iep->frame_done);
+	iep_write(iep, IEP_INT, IEP_INT_FRAME_DONE_CLR);
+	iep->armed = true;
+	iep_write(iep, IEP_INT, IEP_INT_FRAME_DONE_EN);
 	iep_write(iep, IEP_FRM_START, 1);
+	spin_unlock_irq(&iep->irq_lock);
+}
+
+static void iep_device_run(void *priv)
+{
+	struct iep_ctx *ctx = priv;
+
+	/* One owner for both fields, including lost-IRQ and STREAMOFF paths. */
+	schedule_work(&ctx->iep->job_work);
 }
 
 static int iep_job_ready(void *priv)
@@ -299,8 +310,8 @@ static void iep_job_abort(void *priv)
 {
 	struct iep_ctx *ctx = priv;
 
-	/* Will cancel the transaction in the next interrupt handler */
-	ctx->job_abort = true;
+	/* Do not return buffers until DMA has stopped. */
+	WRITE_ONCE(ctx->job_abort, true);
 }
 
 static const struct v4l2_m2m_ops iep_m2m_ops = {
@@ -376,10 +387,14 @@ static void iep_queue_cleanup(struct vb2_queue *vq, u32 state)
 			v4l2_m2m_buf_done(vbuf, state);
 	} while (vbuf);
 
-	if (V4L2_TYPE_IS_OUTPUT(vq->type) && ctx->prev_src_buf)
-		v4l2_m2m_buf_done(ctx->prev_src_buf, state);
-	else
+	if (V4L2_TYPE_IS_OUTPUT(vq->type)) {
+		if (ctx->prev_src_buf) {
+			v4l2_m2m_buf_done(ctx->prev_src_buf, state);
+			ctx->prev_src_buf = NULL;
+		}
+	} else {
 		iep_m2m_dst_bufs_done(ctx, state);
+	}
 }
 
 static int iep_start_streaming(struct vb2_queue *vq, unsigned int count)
@@ -389,7 +404,7 @@ static int iep_start_streaming(struct vb2_queue *vq, unsigned int count)
 	int ret;
 
 	if (V4L2_TYPE_IS_OUTPUT(vq->type)) {
-		ret = pm_runtime_get_sync(dev);
+		ret = pm_runtime_resume_and_get(dev);
 		if (ret < 0) {
 			dev_err(dev, "Failed to enable module\n");
 			goto err_runtime_get;
@@ -408,11 +423,7 @@ static int iep_start_streaming(struct vb2_queue *vq, unsigned int count)
 		ctx->dst1_buf = NULL;
 		ctx->dst_buffs_done = 0;
 
-		ctx->job_abort = false;
-
-		iep_init(ctx->iep);
-		//if (ctx->src_fmt.pix.field != ctx->dst_fmt.pix.field)
-		iep_dein_init(ctx->iep);
+		ctx->fmt_changed = true;
 	}
 
 	return 0;
@@ -433,6 +444,7 @@ static void iep_stop_streaming(struct vb2_queue *vq)
 	}
 
 	iep_queue_cleanup(vq, VB2_BUF_STATE_ERROR);
+	WRITE_ONCE(ctx->job_abort, false);
 }
 
 static const struct vb2_ops iep_qops = {
@@ -846,68 +858,105 @@ static int iep_parse_dt(struct rockchip_iep *iep)
 	return ret;
 }
 
+/* The IOMMU shares this line. Never mask the entire IRQ or poll here. */
 static irqreturn_t iep_isr(int irq, void *prv)
 {
 	struct rockchip_iep *iep = prv;
-	struct iep_ctx *ctx;
-	u32 val;
+	irqreturn_t handled = IRQ_NONE;
+
+	spin_lock(&iep->irq_lock);
+	if (iep->armed && (iep_read(iep, IEP_INT) & IEP_INT_FRAME_DONE)) {
+		iep_write(iep, IEP_INT, IEP_INT_FRAME_DONE_CLR);
+		iep->armed = false;
+		complete(&iep->frame_done);
+		handled = IRQ_HANDLED;
+	}
+	spin_unlock(&iep->irq_lock);
+	return handled;
+}
+
+static int iep_wait_frame(struct rockchip_iep *iep)
+{
+	unsigned long done;
+	u32 status;
+	int ret;
+
+	done = wait_for_completion_timeout(&iep->frame_done,
+					   msecs_to_jiffies(IEP_FRAME_TIMEOUT_MS));
+	/* Serialize a late interrupt with disarming and the next reinit. */
+	spin_lock_irq(&iep->irq_lock);
+	if (iep->armed) {
+		iep->armed = false;
+		iep_write(iep, IEP_INT, IEP_INT_FRAME_DONE_CLR);
+	}
+	spin_unlock_irq(&iep->irq_lock);
+
+	ret = readl_poll_timeout(iep->regs + IEP_STATUS, status, !status,
+				 100, IEP_IDLE_TIMEOUT_US);
+	if (done && !ret)
+		return 0;
+
+	dev_err_ratelimited(iep->dev, "frame timeout: irq=%d status=%#x\n",
+			    !!done, status);
+	/* RK3399 vendor soft reset: request, wait for ACK, then clear. */
+	iep_write(iep, IEP_SRST, 2);
+	iep_write(iep, IEP_SRST, 1);
+	ret = readl_poll_timeout(iep->regs + IEP_STATUS, status,
+				 status & BIT(9), 10, 10000);
+	iep_write(iep, IEP_SRST, 2);
+	iep_write(iep, IEP_INT, IEP_INT_FRAME_DONE_CLR);
+	if (ret)
+		dev_err_ratelimited(iep->dev, "IEP reset timeout\n");
+
+	return -ETIMEDOUT;
+}
+
+/* v4l2_m2m_cancel_job waits for job_finish. Never take the vfd mutex
+ * here: STREAMOFF/release can hold it while waiting for this work.
+ */
+static void iep_job_work(struct work_struct *work)
+{
+	struct rockchip_iep *iep = container_of(work, struct rockchip_iep, job_work);
+	struct iep_ctx *ctx = v4l2_m2m_get_curr_priv(iep->m2m_dev);
 	enum vb2_buffer_state state = VB2_BUF_STATE_DONE;
+	struct vb2_v4l2_buffer *src;
 
-	ctx = v4l2_m2m_get_curr_priv(iep->m2m_dev);
-	if (!ctx) {
-		v4l2_err(&iep->v4l2_dev,
-			 "Instance released before the end of transaction\n");
-		return IRQ_NONE;
+	if (WARN_ON_ONCE(!ctx))
+		return;
+
+	if (!ctx->prev_src_buf) {
+		iep_init(iep);
+		iep_dein_init(iep);
 	}
+	ctx->fmt_changed = true;
+	do {
+		if (READ_ONCE(ctx->job_abort)) {
+			state = VB2_BUF_STATE_ERROR;
+			break;
+		}
+		iep_start_frame(ctx);
+		if (iep_wait_frame(iep) || READ_ONCE(ctx->job_abort))
+			state = VB2_BUF_STATE_ERROR;
 
-	/*
-	 * The irq is shared with the iommu. If the runtime-pm state of the
-	 * iep-device is disabled or the interrupt status doesn't match the
-	 * expeceted mask the irq has been targeted to the iommu.
-	 */
+		iep_m2m_dst_bufs_done(ctx, state);
+		ctx->field_bff = ctx->dst_buffs_done % 2 ?
+				 !ctx->field_order_bff : ctx->field_order_bff;
+	} while (state == VB2_BUF_STATE_DONE && ctx->dst_buffs_done < 2);
 
-	if (!pm_runtime_active(iep->dev) ||
-	    !(iep_read(iep, IEP_INT) & IEP_INT_MASK))
-		return IRQ_NONE;
-
-	/* disable interrupt - will be re-enabled at next iep_device_run */
-	iep_mod(ctx->iep, IEP_INT,
-		IEP_INT_FRAME_DONE_EN, 0);
-
-	iep_mod(iep, IEP_INT, IEP_INT_FRAME_DONE_CLR,
-		IEP_INT_FRAME_DONE_CLR);
-
-	/* wait for all status regs to show "idle" */
-	val = readl_poll_timeout(iep->regs + IEP_STATUS, val,
-				  (val == 0), 100, IEP_TIMEOUT);
-
-	if (val) {
-		dev_err(iep->dev,
-			"Failed to wait for job to finish: status: %u\n", val);
-		state = VB2_BUF_STATE_ERROR;
-		ctx->job_abort = true;
-	}
-
-	iep_m2m_dst_bufs_done(ctx, state);
-
-	ctx->field_bff = (ctx->dst_buffs_done % 2 == 0)
-		     ? ctx->field_order_bff : !ctx->field_order_bff;
-
-	if (ctx->dst_buffs_done == 2 || ctx->job_abort) {
-		if (ctx->prev_src_buf)
-			v4l2_m2m_buf_done(ctx->prev_src_buf, state);
-
-		/* current src buff will be next prev */
-		ctx->prev_src_buf = v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx);
-
-		v4l2_m2m_job_finish(ctx->iep->m2m_dev, ctx->fh.m2m_ctx);
-		ctx->dst_buffs_done = 0;
-
+	if (ctx->prev_src_buf)
+		v4l2_m2m_buf_done(ctx->prev_src_buf, state);
+	src = v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx);
+	if (state == VB2_BUF_STATE_ERROR) {
+		if (src)
+			v4l2_m2m_buf_done(src, state);
+		ctx->prev_src_buf = NULL;
+		ctx->field_bff = ctx->field_order_bff;
 	} else {
-		iep_device_run(ctx);
+		ctx->prev_src_buf = src;
 	}
-
-	return IRQ_HANDLED;
+	ctx->dst_buffs_done = 0;
+	/* This releases the context to STREAMOFF. No ctx accesses below. */
+	v4l2_m2m_job_finish(iep->m2m_dev, ctx->fh.m2m_ctx);
 }
 
 static int iep_probe(struct platform_device *pdev)
@@ -931,7 +980,7 @@ static int iep_probe(struct platform_device *pdev)
 
 	ret = iep_parse_dt(iep);
 	if (ret)
-		dev_err(&pdev->dev, "Unable to parse OF data\n");
+		return dev_err_probe(iep->dev, ret, "Unable to parse OF data\n");
 
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 
@@ -954,6 +1003,10 @@ static int iep_probe(struct platform_device *pdev)
 		ret = irq;
 		goto err_put_clk;
 	}
+
+	spin_lock_init(&iep->irq_lock);
+	init_completion(&iep->frame_done);
+	INIT_WORK(&iep->job_work, iep_job_work);
 
 	/* IRQ is shared with IOMMU */
 	ret = devm_request_irq(iep->dev, irq, iep_isr, IRQF_SHARED,
@@ -981,33 +1034,33 @@ static int iep_probe(struct platform_device *pdev)
 
 	video_set_drvdata(vfd, iep);
 
-	ret = video_register_device(vfd, VFL_TYPE_VIDEO, 0);
-	if (ret) {
-		v4l2_err(&iep->v4l2_dev, "Failed to register video device\n");
-
-		goto err_v4l2;
-	}
-
-	v4l2_info(&iep->v4l2_dev,
-		  "Device %s registered as /dev/video%d\n", vfd->name, vfd->num);
-
 	iep->m2m_dev = v4l2_m2m_init(&iep_m2m_ops);
 	if (IS_ERR(iep->m2m_dev)) {
 		v4l2_err(&iep->v4l2_dev,
 			 "Failed to initialize V4L2 M2M device\n");
 		ret = PTR_ERR(iep->m2m_dev);
 
-		goto err_video;
+		goto err_v4l2;
 	}
 
 	pm_runtime_set_autosuspend_delay(iep->dev, 100);
 	pm_runtime_use_autosuspend(iep->dev);
 	pm_runtime_enable(iep->dev);
 
-	return ret;
+	ret = video_register_device(vfd, VFL_TYPE_VIDEO, 0);
+	if (ret) {
+		v4l2_err(&iep->v4l2_dev, "Failed to register video device\n");
 
-err_video:
-	video_unregister_device(&iep->vfd);
+		goto err_m2m;
+	}
+
+	v4l2_info(&iep->v4l2_dev,
+		  "Device %s registered as /dev/video%d\n", vfd->name, vfd->num);
+
+	return 0;
+
+err_m2m:
+	v4l2_m2m_release(iep->m2m_dev);
 err_v4l2:
 	v4l2_device_unregister(&iep->v4l2_dev);
 err_put_clk:
@@ -1021,11 +1074,12 @@ static void iep_remove(struct platform_device *pdev)
 {
 	struct rockchip_iep *iep = platform_get_drvdata(pdev);
 
+	video_unregister_device(&iep->vfd);
+	flush_work(&iep->job_work);
 	pm_runtime_dont_use_autosuspend(iep->dev);
 	pm_runtime_disable(iep->dev);
 
 	v4l2_m2m_release(iep->m2m_dev);
-	video_unregister_device(&iep->vfd);
 	v4l2_device_unregister(&iep->v4l2_dev);
 }
 

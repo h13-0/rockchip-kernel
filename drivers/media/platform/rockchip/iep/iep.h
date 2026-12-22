@@ -8,7 +8,9 @@
 #ifndef __IEP_H__
 #define __IEP_H__
 
+#include <linux/completion.h>
 #include <linux/platform_device.h>
+#include <linux/workqueue.h>
 #include <media/videobuf2-v4l2.h>
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
@@ -26,8 +28,8 @@
 #define IEP_DEFAULT_WIDTH 320U
 #define IEP_DEFAULT_HEIGHT 240U
 
-//ns
-#define IEP_TIMEOUT 250000
+#define IEP_IDLE_TIMEOUT_US 250000
+#define IEP_FRAME_TIMEOUT_MS 500
 
 struct iep_fmt {
 	u32 fourcc;
@@ -80,6 +82,12 @@ struct rockchip_iep {
 
 	struct clk *axi_clk;
 	struct clk *ahb_clk;
+
+	/* Shared IRQ: only touch powered registers for an armed frame. */
+	spinlock_t irq_lock;
+	bool armed;
+	struct completion frame_done;
+	struct work_struct job_work;
 
 	/* vfd lock */
 	struct mutex mutex;
