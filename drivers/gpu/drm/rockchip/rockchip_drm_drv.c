@@ -2876,14 +2876,12 @@ static int rockchip_drm_bind(struct device *dev)
 
 	ret = rockchip_drm_sysfs_init(drm_dev);
 	if (ret)
-		goto err_drm_fbdev_fini;
+		goto err_drm_dev_unregister;
 
 	rockchip_drm_error_event_init(drm_dev);
 	rockchip_clocks_loader_unprotect();
 
 	return 0;
-err_drm_fbdev_fini:
-	rockchip_drm_fbdev_fini(drm_dev);
 err_drm_dev_unregister:
 	drm_dev_unregister(drm_dev);
 err_reserved_mem_device:
@@ -2906,7 +2904,6 @@ static void rockchip_drm_unbind(struct device *dev)
 
 	rockchip_drm_error_event_fini(drm_dev);
 	rockchip_drm_sysfs_fini(drm_dev);
-	rockchip_drm_fbdev_fini(drm_dev);
 	drm_dev_unregister(drm_dev);
 
 	rockchip_gem_pool_destroy(drm_dev);

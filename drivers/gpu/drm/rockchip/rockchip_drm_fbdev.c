@@ -5,6 +5,7 @@
  */
 
 #include <drm/drm.h>
+#include <drm/drm_client.h>
 #include <drm/drm_fb_helper.h>
 #include <drm/drm_fourcc.h>
 #include <drm/drm_probe_helper.h>
@@ -76,6 +77,7 @@ static int rockchip_drm_fbdev_create(struct drm_fb_helper *helper,
 		DRM_DEV_ERROR(dev->dev,
 			      "Failed to allocate DRM framebuffer.\n");
 		ret = PTR_ERR(helper->fb);
+		helper->fb = NULL;
 		goto out;
 	}
 
@@ -107,6 +109,43 @@ static const struct drm_fb_helper_funcs rockchip_drm_fb_helper_funcs = {
 	.fb_probe = rockchip_drm_fbdev_create,
 };
 
+static void rockchip_fbdev_unregister(struct drm_client_dev *client)
+{
+	struct drm_fb_helper *helper = drm_fb_helper_from_client(client);
+	struct rockchip_drm_private *priv = client->dev->dev_private;
+
+	priv->fbdev_helper = NULL;
+	if (helper->info)
+		drm_fb_helper_unregister_info(helper);
+	if (!IS_ERR_OR_NULL(helper->fb))
+		drm_framebuffer_put(helper->fb);
+	drm_fb_helper_fini(helper);
+	drm_client_release(client);
+	drm_fb_helper_unprepare(helper);
+}
+
+static int rockchip_fbdev_restore(struct drm_client_dev *client)
+{
+	return drm_fb_helper_restore_fbdev_mode_unlocked(drm_fb_helper_from_client(client));
+}
+
+static int rockchip_fbdev_hotplug(struct drm_client_dev *client)
+{
+	struct drm_fb_helper *helper = drm_fb_helper_from_client(client);
+
+	/* Registration delivers the initial event, including headless boots. */
+	if (!helper->fb && !helper->deferred_setup)
+		return drm_fb_helper_initial_config(helper);
+	return drm_fb_helper_hotplug_event(helper);
+}
+
+static const struct drm_client_funcs rockchip_fbdev_client_funcs = {
+	.owner = THIS_MODULE,
+	.unregister = rockchip_fbdev_unregister,
+	.restore = rockchip_fbdev_restore,
+	.hotplug = rockchip_fbdev_hotplug,
+};
+
 int rockchip_drm_fbdev_init(struct drm_device *dev)
 {
 	struct rockchip_drm_private *private = dev->dev_private;
@@ -119,45 +158,22 @@ int rockchip_drm_fbdev_init(struct drm_device *dev)
 	helper = devm_kzalloc(dev->dev, sizeof(*helper), GFP_KERNEL);
 	if (!helper)
 		return -ENOMEM;
-	private->fbdev_helper = helper;
 
 	drm_fb_helper_prepare(dev, helper, PREFERRED_BPP, &rockchip_drm_fb_helper_funcs);
-
+	ret = drm_client_init(dev, &helper->client, "fbdev", &rockchip_fbdev_client_funcs);
+	if (ret)
+		goto err_unprepare;
 	ret = drm_fb_helper_init(dev, helper);
-	if (ret < 0) {
-		DRM_DEV_ERROR(dev->dev,
-			      "Failed to initialize drm fb helper - %d.\n",
-			      ret);
-		return ret;
-	}
+	if (ret)
+		goto err_release;
 
-	ret = drm_fb_helper_initial_config(helper);
-	if (ret < 0) {
-		DRM_DEV_ERROR(dev->dev,
-			      "Failed to set initial hw config - %d.\n",
-			      ret);
-		goto err_drm_fb_helper_fini;
-	}
-
+	private->fbdev_helper = helper;
+	drm_client_register(&helper->client);
 	return 0;
 
-err_drm_fb_helper_fini:
-	drm_fb_helper_fini(helper);
+err_release:
+	drm_client_release(&helper->client);
+err_unprepare:
+	drm_fb_helper_unprepare(helper);
 	return ret;
-}
-
-void rockchip_drm_fbdev_fini(struct drm_device *dev)
-{
-	struct rockchip_drm_private *private = dev->dev_private;
-	struct drm_fb_helper *helper = private->fbdev_helper;
-
-	if (!helper)
-		return;
-
-	drm_fb_helper_unregister_info(helper);
-
-	if (helper->fb)
-		drm_framebuffer_put(helper->fb);
-
-	drm_fb_helper_fini(helper);
 }
