@@ -214,3 +214,12 @@
 	pinctrl-names = "default";
 	pinctrl-0 = <&vcc5v0_host_en>;
 };
+
+/* Station P1: use the vendor MPP engines and the upstream Panfrost GPU driver. */
+&mpp_srv { status = "okay"; };
+&vpu { status = "disabled"; };
+&vepu { status = "okay"; };
+&vdpu { status = "okay"; };
+&vpu_mmu { status = "okay"; };
+&rkvdec { status = "okay"; };
+&vdec_mmu { status = "okay"; };
