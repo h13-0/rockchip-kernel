@@ -36,3 +36,14 @@ config CRYPTO_DEV_ROCKCHIP_DEV
 	  This is a /dev/crypto device driver.The main idea is to
 	  access existing ciphers in kernel space from userspace,
 	  thus enabling the re-use of a hardware implementation of a cipher.
+
+config CRYPTO_DEV_RK3399_MAINLINE
+	tristate "RK3399 dual crypto engines (mainline driver)"
+	depends on CRYPTO_DEV_ROCKCHIP && CPU_RK3399
+	help
+	  Use the in-tree mainline driver for the RK3399 DT binding only.
+
+config CRYPTO_DEV_ROCKCHIP_TRNG
+	bool "RK3399 hardware random generator"
+	depends on CRYPTO_DEV_RK3399_MAINLINE && HW_RANDOM
+	depends on HW_RANDOM=y || CRYPTO_DEV_RK3399_MAINLINE=m
