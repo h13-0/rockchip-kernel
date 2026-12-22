@@ -35,82 +35,12 @@ struct rk_crypto_info *get_rk_crypto(void)
 {
 	struct rk_crypto_info *first;
 
-	spin_lock(&rocklist.lock);
+	spin_lock_bh(&rocklist.lock);
 	first = list_first_entry_or_null(&rocklist.dev_list,
 					 struct rk_crypto_info, list);
 	list_rotate_left(&rocklist.dev_list);
-	spin_unlock(&rocklist.lock);
+	spin_unlock_bh(&rocklist.lock);
 	return first;
-}
-
-static const struct rk_variant __maybe_unused rk3288_variant = {
-	.num_clks = 4,
-	.rkclks = {
-		{ "sclk", 150000000},
-	},
-	.trng = false,
-};
-
-static const struct rk_variant __maybe_unused rk3328_variant = {
-	.num_clks = 3,
-	.trng = false,
-};
-
-static const struct rk_variant rk3399_variant = {
-	.num_clks = 3,
-	.trng = true,
-};
-
-static int rk_crypto_get_clks(struct rk_crypto_info *dev)
-{
-	int i, j, err;
-	unsigned long cr;
-
-	dev->num_clks = devm_clk_bulk_get_all(dev->dev, &dev->clks);
-	if (dev->num_clks < dev->variant->num_clks) {
-		dev_err(dev->dev, "Missing clocks, got %d instead of %d\n",
-			dev->num_clks, dev->variant->num_clks);
-		return -EINVAL;
-	}
-
-	for (i = 0; i < dev->num_clks; i++) {
-		cr = clk_get_rate(dev->clks[i].clk);
-		for (j = 0; j < ARRAY_SIZE(dev->variant->rkclks); j++) {
-			if (dev->variant->rkclks[j].max == 0)
-				continue;
-			if (strcmp(dev->variant->rkclks[j].name, dev->clks[i].id))
-				continue;
-			if (cr > dev->variant->rkclks[j].max) {
-				err = clk_set_rate(dev->clks[i].clk,
-						   dev->variant->rkclks[j].max);
-				if (err)
-					dev_err(dev->dev, "Fail downclocking %s from %lu to %lu\n",
-						dev->variant->rkclks[j].name, cr,
-						dev->variant->rkclks[j].max);
-				else
-					dev_info(dev->dev, "Downclocking %s from %lu to %lu\n",
-						 dev->variant->rkclks[j].name, cr,
-						 dev->variant->rkclks[j].max);
-			}
-		}
-	}
-	return 0;
-}
-
-static int rk_crypto_enable_clk(struct rk_crypto_info *dev)
-{
-	int err;
-
-	err = clk_bulk_prepare_enable(dev->num_clks, dev->clks);
-	if (err)
-		dev_err(dev->dev, "Could not enable clock clks\n");
-
-	return err;
-}
-
-static void rk_crypto_disable_clk(struct rk_crypto_info *dev)
-{
-	clk_bulk_disable_unprepare(dev->num_clks, dev->clks);
 }
 
 /*
@@ -120,10 +50,13 @@ static void rk_crypto_disable_clk(struct rk_crypto_info *dev)
 static int rk_crypto_pm_suspend(struct device *dev)
 {
 	struct rk_crypto_info *rkdev = dev_get_drvdata(dev);
+	int ret;
 
-	rk_crypto_disable_clk(rkdev);
-	reset_control_assert(rkdev->rst);
+	ret = reset_control_assert(rkdev->rst);
+	if (ret)
+		return ret;
 
+	clk_bulk_disable_unprepare(rkdev->num_clks, rkdev->clks);
 	return 0;
 }
 
@@ -132,13 +65,14 @@ static int rk_crypto_pm_resume(struct device *dev)
 	struct rk_crypto_info *rkdev = dev_get_drvdata(dev);
 	int ret;
 
-	ret = rk_crypto_enable_clk(rkdev);
+	ret = clk_bulk_prepare_enable(rkdev->num_clks, rkdev->clks);
 	if (ret)
 		return ret;
 
-	reset_control_deassert(rkdev->rst);
-	return 0;
-
+	ret = reset_control_deassert(rkdev->rst);
+	if (ret)
+		clk_bulk_disable_unprepare(rkdev->num_clks, rkdev->clks);
+	return ret;
 }
 
 static const struct dev_pm_ops rk_crypto_pm_ops = {
@@ -162,6 +96,35 @@ static int rk_crypto_pm_init(struct rk_crypto_info *rkdev)
 static void rk_crypto_pm_exit(struct rk_crypto_info *rkdev)
 {
 	pm_runtime_disable(rkdev->dev);
+	if (!pm_runtime_status_suspended(rkdev->dev))
+		rk_crypto_pm_suspend(rkdev->dev);
+	pm_runtime_dont_use_autosuspend(rkdev->dev);
+}
+
+/* The RK3399 engine owns its three CRU resets exclusively. */
+void rk_crypto_reset(struct rk_crypto_info *rk)
+{
+	CRYPTO_WRITE(rk, RK_CRYPTO_INTENA, 0);
+	synchronize_irq(rk->irq);
+	reset_control_assert(rk->rst);
+	usleep_range(10, 20);
+	reset_control_deassert(rk->rst);
+}
+
+int rk_crypto_wait_dma(struct rk_crypto_info *rk)
+{
+	int ret;
+
+	if (!wait_for_completion_timeout(&rk->complete, msecs_to_jiffies(2000)))
+		ret = -ETIMEDOUT;
+	else if (!rk->status)
+		ret = -EIO;
+	else
+		return 0;
+
+	/* Stop the engine before its caller releases the DMA mappings. */
+	rk_crypto_reset(rk);
+	return ret;
 }
 
 static irqreturn_t rk_crypto_irq_handle(int irq, void *dev_id)
@@ -170,10 +133,14 @@ static irqreturn_t rk_crypto_irq_handle(int irq, void *dev_id)
 	u32 interrupt_status;
 
 	interrupt_status = CRYPTO_READ(dev, RK_CRYPTO_INTSTS);
+	interrupt_status &= RK_CRYPTO_HRDMA_ERR_INT | RK_CRYPTO_HRDMA_DONE_INT |
+			    RK_CRYPTO_BCDMA_ERR_INT | RK_CRYPTO_BCDMA_DONE_INT;
+	if (!interrupt_status)
+		return IRQ_NONE;
 	CRYPTO_WRITE(dev, RK_CRYPTO_INTSTS, interrupt_status);
 
 	dev->status = 1;
-	if (interrupt_status & 0x0a) {
+	if (interrupt_status & (RK_CRYPTO_HRDMA_ERR_INT | RK_CRYPTO_BCDMA_ERR_INT)) {
 		dev_warn(dev->dev, "DMA Error\n");
 		dev->status = 0;
 	}
@@ -199,7 +166,7 @@ static int rk_crypto_debugfs_show(struct seq_file *seq, void *v)
 	struct rk_crypto_info *dd;
 	unsigned int i;
 
-	spin_lock(&rocklist.lock);
+	spin_lock_bh(&rocklist.lock);
 	list_for_each_entry(dd, &rocklist.dev_list, list) {
 		seq_printf(seq, "%s %s requests: %lu\n",
 			   dev_driver_string(dd->dev), dev_name(dd->dev),
@@ -209,11 +176,9 @@ static int rk_crypto_debugfs_show(struct seq_file *seq, void *v)
 			   dd->hwrng_stat_req, dd->hwrng_stat_bytes);
 #endif
 	}
-	spin_unlock(&rocklist.lock);
+	spin_unlock_bh(&rocklist.lock);
 
 	for (i = 0; i < ARRAY_SIZE(rk_cipher_algs); i++) {
-		if (!rk_cipher_algs[i]->dev)
-			continue;
 		switch (rk_cipher_algs[i]->type) {
 		case CRYPTO_ALG_TYPE_SKCIPHER:
 			seq_printf(seq, "%s %s reqs=%lu fallback=%lu\n",
@@ -256,13 +221,24 @@ static void register_debugfs(struct rk_crypto_info *crypto_info)
 #endif
 }
 
+static void rk_crypto_unregister(unsigned int count)
+{
+	while (count) {
+		struct rk_crypto_tmp *alg = rk_cipher_algs[--count];
+
+		if (alg->type == CRYPTO_ALG_TYPE_SKCIPHER)
+			crypto_engine_unregister_skcipher(&alg->alg.skcipher);
+		else
+			crypto_engine_unregister_ahash(&alg->alg.hash);
+	}
+}
+
 static int rk_crypto_register(struct rk_crypto_info *crypto_info)
 {
-	unsigned int i, k;
+	unsigned int i;
 	int err = 0;
 
 	for (i = 0; i < ARRAY_SIZE(rk_cipher_algs); i++) {
-		rk_cipher_algs[i]->dev = crypto_info;
 		switch (rk_cipher_algs[i]->type) {
 		case CRYPTO_ALG_TYPE_SKCIPHER:
 			dev_info(crypto_info->dev, "Register %s as %s\n",
@@ -277,7 +253,7 @@ static int rk_crypto_register(struct rk_crypto_info *crypto_info)
 			err = crypto_engine_register_ahash(&rk_cipher_algs[i]->alg.hash);
 			break;
 		default:
-			dev_err(crypto_info->dev, "unknown algorithm\n");
+			err = -EINVAL;
 		}
 		if (err)
 			goto err_cipher_algs;
@@ -285,31 +261,12 @@ static int rk_crypto_register(struct rk_crypto_info *crypto_info)
 	return 0;
 
 err_cipher_algs:
-	for (k = 0; k < i; k++) {
-		if (rk_cipher_algs[i]->type == CRYPTO_ALG_TYPE_SKCIPHER)
-			crypto_engine_unregister_skcipher(&rk_cipher_algs[k]->alg.skcipher);
-		else
-			crypto_engine_unregister_ahash(&rk_cipher_algs[i]->alg.hash);
-	}
+	rk_crypto_unregister(i);
 	return err;
 }
 
-static void rk_crypto_unregister(void)
-{
-	unsigned int i;
-
-	for (i = 0; i < ARRAY_SIZE(rk_cipher_algs); i++) {
-		if (rk_cipher_algs[i]->type == CRYPTO_ALG_TYPE_SKCIPHER)
-			crypto_engine_unregister_skcipher(&rk_cipher_algs[i]->alg.skcipher);
-		else
-			crypto_engine_unregister_ahash(&rk_cipher_algs[i]->alg.hash);
-	}
-}
-
 static const struct of_device_id crypto_of_id_table[] = {
-	{ .compatible = "rockchip,rk3399-crypto",
-	  .data = &rk3399_variant,
-	},
+	{ .compatible = "rockchip,rk3399-crypto" },
 	{}
 };
 MODULE_DEVICE_TABLE(of, crypto_of_id_table);
@@ -330,21 +287,16 @@ static int rk_crypto_probe(struct platform_device *pdev)
 	crypto_info->dev = &pdev->dev;
 	platform_set_drvdata(pdev, crypto_info);
 
-	crypto_info->variant = of_device_get_match_data(&pdev->dev);
-	if (!crypto_info->variant) {
-		dev_err(&pdev->dev, "Missing variant\n");
-		return -EINVAL;
-	}
-
 	crypto_info->rst = devm_reset_control_array_get_exclusive(dev);
 	if (IS_ERR(crypto_info->rst)) {
 		err = PTR_ERR(crypto_info->rst);
 		goto err_crypto;
 	}
 
-	reset_control_assert(crypto_info->rst);
+	err = reset_control_assert(crypto_info->rst);
+	if (err)
+		return err;
 	usleep_range(10, 20);
-	reset_control_deassert(crypto_info->rst);
 
 	crypto_info->reg = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(crypto_info->reg)) {
@@ -352,10 +304,15 @@ static int rk_crypto_probe(struct platform_device *pdev)
 		goto err_crypto;
 	}
 
-	err = rk_crypto_get_clks(crypto_info);
-	if (err)
-		goto err_crypto;
+	/* RK3399 requires the master, slave and functional clocks. */
+	err = devm_clk_bulk_get_all(dev, &crypto_info->clks);
+	if (err < 3)
+		return dev_err_probe(dev, err < 0 ? err : -EINVAL,
+				     "Missing crypto clocks\n");
+	crypto_info->num_clks = err;
 
+	init_completion(&crypto_info->complete);
+	mutex_init(&crypto_info->lock);
 	crypto_info->irq = platform_get_irq(pdev, 0);
 	if (crypto_info->irq < 0) {
 		err = crypto_info->irq;
@@ -377,19 +334,19 @@ static int rk_crypto_probe(struct platform_device *pdev)
 		goto err_crypto;
 	}
 
-	crypto_engine_start(crypto_info->engine);
-	init_completion(&crypto_info->complete);
-	mutex_init(&crypto_info->lock);
+	err = crypto_engine_start(crypto_info->engine);
+	if (err)
+		goto err_pm;
 
 	err = rk_crypto_pm_init(crypto_info);
 	if (err)
 		goto err_pm;
 
-	spin_lock(&rocklist.lock);
+	spin_lock_bh(&rocklist.lock);
 	first = list_first_entry_or_null(&rocklist.dev_list,
 					 struct rk_crypto_info, list);
 	list_add_tail(&crypto_info->list, &rocklist.dev_list);
-	spin_unlock(&rocklist.lock);
+	spin_unlock_bh(&rocklist.lock);
 
 	if (!first) {
 		err = rk_crypto_register(crypto_info);
@@ -398,8 +355,7 @@ static int rk_crypto_probe(struct platform_device *pdev)
 			goto err_register_alg;
 		}
 #ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_TRNG
-		if (crypto_info->variant->trng)
-			crypto_info->rng_registered = !rk3288_hwrng_register(crypto_info);
+		crypto_info->rng_registered = !rk3288_hwrng_register(crypto_info);
 #endif
 
 		register_debugfs(crypto_info);
@@ -438,12 +394,10 @@ static void rk_crypto_remove(struct platform_device *pdev)
 #ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_DEBUG
 		debugfs_remove_recursive(rocklist.dbgfs_dir);
 #endif
-
-
-		rk_crypto_unregister();
+		rk_crypto_unregister(ARRAY_SIZE(rk_cipher_algs));
 	}
-	rk_crypto_pm_exit(crypto_tmp);
 	crypto_engine_exit(crypto_tmp->engine);
+	rk_crypto_pm_exit(crypto_tmp);
 }
 
 static struct platform_driver crypto_driver = {

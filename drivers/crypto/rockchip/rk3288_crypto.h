@@ -196,8 +196,6 @@
 #define CRYPTO_WRITE(dev, offset, val)	  \
 		writel_relaxed((val), ((dev)->reg + (offset)))
 
-#define RK_MAX_CLKS 4
-
 /*
  * struct rockchip_ip - struct for managing a list of RK crypto instance
  * @dev_list:		Used for doing a list of rk_crypto_info
@@ -212,17 +210,6 @@ struct rockchip_ip {
 	struct dentry		*dbgfs_stats;
 };
 
-struct rk_clks {
-	const char *name;
-	unsigned long max;
-};
-
-struct rk_variant {
-	int num_clks;
-	struct rk_clks rkclks[RK_MAX_CLKS];
-	bool trng;
-};
-
 struct rk_crypto_info {
 	struct list_head		list;
 	struct device			*dev;
@@ -234,7 +221,6 @@ struct rk_crypto_info {
 	struct mutex			lock;
 	struct hwrng			hwrng;
 	bool			rng_registered;
-	const struct rk_variant *variant;
 	unsigned long nreq;
 	struct crypto_engine *engine;
 	struct completion complete;
@@ -252,9 +238,9 @@ struct rk_ahash_ctx {
 /* the private variable of hash for fallback */
 struct rk_ahash_rctx {
 	struct rk_crypto_info		*dev;
-	struct ahash_request		fallback_req;
 	u32				mode;
 	int nrsg;
+	struct ahash_request		fallback_req;
 };
 
 /* the private variable of cipher */
@@ -274,7 +260,6 @@ struct rk_cipher_rctx {
 
 struct rk_crypto_tmp {
 	u32 type;
-	struct rk_crypto_info           *dev;
 	union {
 		struct skcipher_engine_alg skcipher;
 		struct ahash_engine_alg hash;
@@ -299,6 +284,8 @@ extern struct rk_crypto_tmp rk_ahash_sha256;
 extern struct rk_crypto_tmp rk_ahash_md5;
 
 struct rk_crypto_info *get_rk_crypto(void);
-#endif
+int rk_crypto_wait_dma(struct rk_crypto_info *rk);
+void rk_crypto_reset(struct rk_crypto_info *rk);
 int rk3288_hwrng_register(struct rk_crypto_info *rk);
 void rk3288_hwrng_unregister(struct rk_crypto_info *rk);
+#endif
