@@ -826,7 +826,6 @@ struct rockchip_dclk_pll {
 struct rockchip_drm_private {
 	struct rockchip_logo *logo;
 	struct drm_fb_helper *fbdev_helper;
-	struct drm_gem_object *fbdev_bo;
 	struct iommu_domain *domain;
 	struct device *iommu_dev;
 	struct gen_pool *secure_buffer_pool;

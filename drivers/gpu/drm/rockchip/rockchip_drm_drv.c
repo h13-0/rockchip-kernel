@@ -27,7 +27,7 @@
 #include <drm/drm_aperture.h>
 #include <drm/drm_debugfs.h>
 #include <drm/drm_drv.h>
-#include <drm/drm_fbdev_dma.h>
+#include <drm/drm_managed.h>
 #include <drm/drm_gem_dma_helper.h>
 #include <drm/drm_gem_framebuffer_helper.h>
 #include <drm/drm_of.h>
@@ -2765,6 +2765,13 @@ static void rockchip_drm_fix_encoder_possible_clones(struct drm_encoder *encoder
 	}
 }
 
+/* GEM objects held by fbdev mappings can outlive component unbind. */
+static void rockchip_drm_release_memory(struct drm_device *drm, void *data)
+{
+	rockchip_gem_pool_destroy(drm);
+	rockchip_iommu_cleanup(drm);
+}
+
 static int rockchip_drm_bind(struct device *dev)
 {
 	struct drm_device *drm_dev;
@@ -2787,7 +2794,7 @@ static int rockchip_drm_bind(struct device *dev)
 
 	dev_set_drvdata(dev, drm_dev);
 
-	private = devm_kzalloc(drm_dev->dev, sizeof(*private), GFP_KERNEL);
+	private = drmm_kzalloc(drm_dev, sizeof(*private), GFP_KERNEL);
 	if (!private) {
 		ret = -ENOMEM;
 		goto err_free;
@@ -2815,6 +2822,11 @@ static int rockchip_drm_bind(struct device *dev)
 		ret = PTR_ERR(private->default_pll.pll);
 		goto err_free;
 	}
+
+	/* Run after mode_config cleanup, while dev_private is still valid. */
+	ret = drmm_add_action_or_reset(drm_dev, rockchip_drm_release_memory, NULL);
+	if (ret)
+		goto err_free;
 
 	ret = drmm_mode_config_init(drm_dev);
 	if (ret)
@@ -2853,7 +2865,7 @@ static int rockchip_drm_bind(struct device *dev)
 	ret = rockchip_gem_pool_init(drm_dev);
 	if (ret) {
 		DRM_DEV_ERROR(dev, "Failed to init gem pool\n");
-		goto err_drm_init_iommu;
+		goto err_kms_helper_poll_fini;
 	}
 
 	/* reserved memory is optional */
@@ -2886,9 +2898,6 @@ err_drm_dev_unregister:
 	drm_dev_unregister(drm_dev);
 err_reserved_mem_device:
 	of_reserved_mem_device_release(dev);
-	rockchip_gem_pool_destroy(drm_dev);
-err_drm_init_iommu:
-	rockchip_iommu_cleanup(drm_dev);
 err_kms_helper_poll_fini:
 	drm_kms_helper_poll_fini(drm_dev);
 err_unbind_all:
@@ -2906,12 +2915,10 @@ static void rockchip_drm_unbind(struct device *dev)
 	rockchip_drm_sysfs_fini(drm_dev);
 	drm_dev_unregister(drm_dev);
 
-	rockchip_gem_pool_destroy(drm_dev);
 	drm_kms_helper_poll_fini(drm_dev);
 
 	drm_atomic_helper_shutdown(drm_dev);
 	component_unbind_all(dev, drm_dev);
-	rockchip_iommu_cleanup(drm_dev);
 
 	drm_dev_put(drm_dev);
 }

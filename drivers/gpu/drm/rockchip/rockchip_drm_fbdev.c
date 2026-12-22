@@ -21,23 +21,45 @@ static int rockchip_fbdev_mmap(struct fb_info *info,
 			       struct vm_area_struct *vma)
 {
 	struct drm_fb_helper *helper = info->par;
-	struct rockchip_drm_private *private = helper->dev->dev_private;
+	struct drm_gem_object *obj = helper->fb->obj[0];
 
-	return drm_gem_mmap_obj(private->fbdev_bo, private->fbdev_bo->size, vma);
+	return drm_gem_mmap_obj(obj, obj->size, vma);
+}
+
+static void rockchip_fbdev_fini(struct drm_fb_helper *helper)
+{
+	if (helper->dev->fb_helper == helper)
+		drm_fb_helper_fini(helper);
+	if (helper->fb)
+		drm_framebuffer_put(helper->fb);
+	helper->fb = NULL;
+}
+
+static void rockchip_fbdev_free(struct drm_fb_helper *helper)
+{
+	rockchip_fbdev_fini(helper);
+	drm_client_release(&helper->client);
+	drm_fb_helper_unprepare(helper);
+	kfree(helper);
+}
+
+static void rockchip_fbdev_destroy(struct fb_info *info)
+{
+	rockchip_fbdev_free(info->par);
 }
 
 static const struct fb_ops rockchip_drm_fbdev_ops = {
 	.owner		= THIS_MODULE,
 	DRM_FB_HELPER_DEFAULT_OPS,
 	.fb_mmap	= rockchip_fbdev_mmap,
+	.fb_destroy	= rockchip_fbdev_destroy,
+	__FB_DEFAULT_DMAMEM_OPS_RDWR,
 	__FB_DEFAULT_DMAMEM_OPS_DRAW,
-
 };
 
 static int rockchip_drm_fbdev_create(struct drm_fb_helper *helper,
 				     struct drm_fb_helper_surface_size *sizes)
 {
-	struct rockchip_drm_private *private = helper->dev->dev_private;
 	struct drm_mode_fb_cmd2 mode_cmd = { 0 };
 	struct drm_device *dev = helper->dev;
 	struct rockchip_gem_object *rk_obj;
@@ -46,7 +68,6 @@ static int rockchip_drm_fbdev_create(struct drm_fb_helper *helper,
 	unsigned long offset;
 	struct fb_info *fbi;
 	size_t size;
-	int ret;
 
 	bytes_per_pixel = DIV_ROUND_UP(sizes->surface_bpp, 8);
 
@@ -60,30 +81,23 @@ static int rockchip_drm_fbdev_create(struct drm_fb_helper *helper,
 
 	rk_obj = rockchip_gem_create_object(dev, size, true, 0);
 	if (IS_ERR(rk_obj))
-		return -ENOMEM;
+		return PTR_ERR(rk_obj);
 
-	private->fbdev_bo = &rk_obj->base;
+	fb = rockchip_drm_framebuffer_init(dev, &mode_cmd, &rk_obj->base);
+	if (IS_ERR(fb)) {
+		drm_gem_object_put(&rk_obj->base);
+		return PTR_ERR(fb);
+	}
 
 	fbi = drm_fb_helper_alloc_info(helper);
 	if (IS_ERR(fbi)) {
-		DRM_DEV_ERROR(dev->dev, "Failed to create framebuffer info.\n");
-		ret = PTR_ERR(fbi);
-		goto out;
+		drm_framebuffer_put(fb);
+		return PTR_ERR(fbi);
 	}
 
-	helper->fb = rockchip_drm_framebuffer_init(dev, &mode_cmd,
-						   private->fbdev_bo);
-	if (IS_ERR(helper->fb)) {
-		DRM_DEV_ERROR(dev->dev,
-			      "Failed to allocate DRM framebuffer.\n");
-		ret = PTR_ERR(helper->fb);
-		helper->fb = NULL;
-		goto out;
-	}
-
+	helper->fb = fb;
 	fbi->fbops = &rockchip_drm_fbdev_ops;
 
-	fb = helper->fb;
 	drm_fb_helper_fill_info(fbi, helper, sizes);
 
 	offset = fbi->var.xoffset * bytes_per_pixel;
@@ -99,10 +113,6 @@ static int rockchip_drm_fbdev_create(struct drm_fb_helper *helper,
 		      offset, size);
 
 	return 0;
-
-out:
-	drm_gem_object_put(&rk_obj->base);
-	return ret;
 }
 
 static const struct drm_fb_helper_funcs rockchip_drm_fb_helper_funcs = {
@@ -117,11 +127,8 @@ static void rockchip_fbdev_unregister(struct drm_client_dev *client)
 	priv->fbdev_helper = NULL;
 	if (helper->info)
 		drm_fb_helper_unregister_info(helper);
-	if (!IS_ERR_OR_NULL(helper->fb))
-		drm_framebuffer_put(helper->fb);
-	drm_fb_helper_fini(helper);
-	drm_client_release(client);
-	drm_fb_helper_unprepare(helper);
+	else
+		rockchip_fbdev_free(helper);
 }
 
 static int rockchip_fbdev_restore(struct drm_client_dev *client)
@@ -132,11 +139,20 @@ static int rockchip_fbdev_restore(struct drm_client_dev *client)
 static int rockchip_fbdev_hotplug(struct drm_client_dev *client)
 {
 	struct drm_fb_helper *helper = drm_fb_helper_from_client(client);
+	int ret;
 
-	/* Registration delivers the initial event, including headless boots. */
-	if (!helper->fb && !helper->deferred_setup)
-		return drm_fb_helper_initial_config(helper);
-	return drm_fb_helper_hotplug_event(helper);
+	if (client->dev->fb_helper && !helper->deferred_setup)
+		return drm_fb_helper_hotplug_event(helper);
+
+	if (!client->dev->fb_helper) {
+		ret = drm_fb_helper_init(client->dev, helper);
+		if (ret)
+			return ret;
+	}
+	ret = drm_fb_helper_initial_config(helper);
+	if (ret)
+		rockchip_fbdev_fini(helper);
+	return ret;
 }
 
 static const struct drm_client_funcs rockchip_fbdev_client_funcs = {
@@ -155,7 +171,7 @@ int rockchip_drm_fbdev_init(struct drm_device *dev)
 	if (!dev->mode_config.num_crtc || !dev->mode_config.num_connector)
 		return -EINVAL;
 
-	helper = devm_kzalloc(dev->dev, sizeof(*helper), GFP_KERNEL);
+	helper = kzalloc(sizeof(*helper), GFP_KERNEL);
 	if (!helper)
 		return -ENOMEM;
 
@@ -163,17 +179,12 @@ int rockchip_drm_fbdev_init(struct drm_device *dev)
 	ret = drm_client_init(dev, &helper->client, "fbdev", &rockchip_fbdev_client_funcs);
 	if (ret)
 		goto err_unprepare;
-	ret = drm_fb_helper_init(dev, helper);
-	if (ret)
-		goto err_release;
-
 	private->fbdev_helper = helper;
 	drm_client_register(&helper->client);
 	return 0;
 
-err_release:
-	drm_client_release(&helper->client);
 err_unprepare:
 	drm_fb_helper_unprepare(helper);
+	kfree(helper);
 	return ret;
 }
