@@ -2500,79 +2500,14 @@ static u32 rockchip_pwm_get_minor_version(struct rockchip_pwm_chip *pc)
 	       MINOR_VERSION_SHIFT;
 }
 
-static int rockchip_pwm_probe(struct platform_device *pdev)
+static int rockchip_pwm_register(struct platform_device *pdev, struct pwm_chip *chip,
+				 u32 clk_src_sel, bool *enabled)
 {
-	struct pwm_chip *chip;
-	struct rockchip_pwm_chip *pc;
-	struct resource *r;
+	struct rockchip_pwm_chip *pc = to_rockchip_pwm_chip(chip);
 	unsigned long irq_flags;
 	u32 enable_conf, ctrl, feature;
-	u32 clk_src_sel = SRC_CLK_PWM;
-	const char *clk_src_name = "pwm";
-	bool enabled;
-	int ret, count;
+	int ret;
 
-	chip = devm_pwmchip_alloc(&pdev->dev, 1, sizeof(*pc));
-	if (IS_ERR(chip))
-		return PTR_ERR(chip);
-	pc = to_rockchip_pwm_chip(chip);
-
-	r = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-	if (!r) {
-		dev_err(&pdev->dev, "Failed to get pwm register\n");
-		return -EINVAL;
-	}
-	pc->res = r;
-
-	pc->base = devm_ioremap(&pdev->dev, pc->res->start,
-				resource_size(pc->res));
-	if (IS_ERR(pc->base))
-		return PTR_ERR(pc->base);
-
-	if (!device_property_read_string(&pdev->dev, "rockchip,clk-src", &clk_src_name)) {
-		if (!strcmp(clk_src_name, "osc"))
-			clk_src_sel = SRC_CLK_PWM_OSC;
-		else if (!strcmp(clk_src_name, "rc"))
-			clk_src_sel = SRC_CLK_PWM_RC;
-	}
-	pc->clk = devm_clk_get_enabled(&pdev->dev, clk_src_name);
-	if (IS_ERR(pc->clk)) {
-		pc->clk = devm_clk_get_enabled(&pdev->dev, NULL);
-		if (IS_ERR(pc->clk))
-			return dev_err_probe(&pdev->dev, PTR_ERR(pc->clk),
-					     "Can't get %s clk\n", clk_src_name);
-	}
-
-	count = of_count_phandle_with_args(pdev->dev.of_node,
-					   "clocks", "#clock-cells");
-	if (count >= 2) {
-		pc->pclk = devm_clk_get_enabled(&pdev->dev, "pclk");
-		pc->clk_osc = devm_clk_get_optional(&pdev->dev, "osc");
-		if (IS_ERR(pc->clk_osc))
-			return dev_err_probe(&pdev->dev, PTR_ERR(pc->clk_osc),
-					     "Can't get OSC clk\n");
-	} else {
-		/* Probe drops the bus and functional clock references separately. */
-		pc->pclk = devm_clk_get_enabled(&pdev->dev, NULL);
-	}
-
-	if (IS_ERR(pc->pclk))
-		return dev_err_probe(&pdev->dev, PTR_ERR(pc->pclk), "Can't get APB clk\n");
-
-	pc->pinctrl = devm_pinctrl_get(&pdev->dev);
-	if (IS_ERR(pc->pinctrl)) {
-		dev_err(&pdev->dev, "Get pinctrl failed!\n");
-		return PTR_ERR(pc->pinctrl);
-	}
-
-	pc->active_state = pinctrl_lookup_state(pc->pinctrl, "active");
-	if (IS_ERR(pc->active_state)) {
-		dev_err(&pdev->dev, "No active pinctrl state\n");
-		return PTR_ERR(pc->active_state);
-	}
-
-	pc->data = device_get_match_data(&pdev->dev);
-	pc->clk_rate = clk_get_rate(pc->clk);
 	pc->main_version = pc->data->main_version;
 	if (pc->main_version < 4) {
 		pc->channel_id = rockchip_pwm_get_channel_id(pdev->dev.of_node->full_name);
@@ -2638,7 +2573,7 @@ static int rockchip_pwm_probe(struct platform_device *pdev)
 		ctrl = readl_relaxed(pc->base + pc->data->regs->enable);
 	else
 		ctrl = readl_relaxed(pc->base + pc->data->regs->ctrl);
-	enabled = (ctrl & enable_conf) == enable_conf;
+	*enabled = (ctrl & enable_conf) == enable_conf;
 
 	pc->center_aligned =
 		device_property_read_bool(&pdev->dev, "center-aligned");
@@ -2646,26 +2581,8 @@ static int rockchip_pwm_probe(struct platform_device *pdev)
 	chip->ops = &rockchip_pwm_ops;
 	chip->atomic = true;
 
-	ret = devm_pwmchip_add(&pdev->dev, chip);
-	if (ret < 0) {
-		dev_err_probe(&pdev->dev, ret, "pwmchip_add() failed\n");
-		return ret;
-	}
-
-	platform_set_drvdata(pdev, chip);
-
-	if (pc->wave_support) {
-		if (!pc->clk_osc) {
-			dev_err(&pdev->dev, "Can't find OSC clk for wave generator mode\n");
-			return -EINVAL;
-		}
-
-		ret = clk_prepare(pc->clk_osc);
-		if (ret) {
-			dev_err(&pdev->dev, "Can't prepare OSC clk for wave generator mode\n");
-			return ret;
-		}
-	}
+	if (pc->wave_support && !pc->clk_osc)
+		return dev_err_probe(&pdev->dev, -EINVAL, "Missing wave generator clock\n");
 
 #ifdef CONFIG_RC_CORE
 	if (pc->ir_trans_support &&
@@ -2688,15 +2605,99 @@ static int rockchip_pwm_probe(struct platform_device *pdev)
 	}
 #endif
 
+	ret = devm_pwmchip_add(&pdev->dev, chip);
+	if (ret)
+		return dev_err_probe(&pdev->dev, ret, "pwmchip_add() failed\n");
+
+	platform_set_drvdata(pdev, chip);
 	rockchip_pwm_debugfs_init(chip);
-
-	/* Keep the PWM clk enabled if the PWM appears to be up and running. */
-	if (!enabled)
-		clk_disable(pc->clk);
-
-	clk_disable(pc->pclk);
-
 	return 0;
+}
+
+static int rockchip_pwm_probe(struct platform_device *pdev)
+{
+	struct pwm_chip *chip;
+	struct rockchip_pwm_chip *pc;
+	struct resource *r;
+	u32 clk_src_sel = SRC_CLK_PWM;
+	const char *clk_src_name = "pwm";
+	bool enabled = false;
+	int ret, count;
+
+	chip = devm_pwmchip_alloc(&pdev->dev, 1, sizeof(*pc));
+	if (IS_ERR(chip))
+		return PTR_ERR(chip);
+	pc = to_rockchip_pwm_chip(chip);
+
+	r = platform_get_resource(pdev, IORESOURCE_MEM, 0);
+	if (!r) {
+		dev_err(&pdev->dev, "Failed to get pwm register\n");
+		return -EINVAL;
+	}
+	pc->res = r;
+
+	pc->base = devm_ioremap(&pdev->dev, r->start, resource_size(r));
+	if (!pc->base)
+		return -ENOMEM;
+
+	if (!device_property_read_string(&pdev->dev, "rockchip,clk-src", &clk_src_name)) {
+		if (!strcmp(clk_src_name, "osc"))
+			clk_src_sel = SRC_CLK_PWM_OSC;
+		else if (!strcmp(clk_src_name, "rc"))
+			clk_src_sel = SRC_CLK_PWM_RC;
+	}
+	count = of_count_phandle_with_args(pdev->dev.of_node,
+					   "clocks", "#clock-cells");
+	if (count < 0)
+		return count;
+	pc->clk = devm_clk_get_prepared(&pdev->dev, count == 1 ? NULL : clk_src_name);
+	if (IS_ERR(pc->clk))
+		return dev_err_probe(&pdev->dev, PTR_ERR(pc->clk),
+				     "Can't get %s clk\n", clk_src_name);
+
+	if (count >= 2) {
+		pc->pclk = devm_clk_get_prepared(&pdev->dev, "pclk");
+		if (IS_ERR(pc->pclk))
+			return dev_err_probe(&pdev->dev, PTR_ERR(pc->pclk),
+					     "Can't get APB clk\n");
+		pc->clk_osc = devm_clk_get_optional_prepared(&pdev->dev, "osc");
+		if (IS_ERR(pc->clk_osc))
+			return dev_err_probe(&pdev->dev, PTR_ERR(pc->clk_osc),
+					     "Can't get OSC clk\n");
+	} else {
+		pc->pclk = pc->clk;
+	}
+
+	pc->pinctrl = devm_pinctrl_get(&pdev->dev);
+	if (IS_ERR(pc->pinctrl)) {
+		dev_err(&pdev->dev, "Get pinctrl failed!\n");
+		return PTR_ERR(pc->pinctrl);
+	}
+
+	pc->active_state = pinctrl_lookup_state(pc->pinctrl, "active");
+	if (IS_ERR(pc->active_state)) {
+		dev_err(&pdev->dev, "No active pinctrl state\n");
+		return PTR_ERR(pc->active_state);
+	}
+
+	pc->data = device_get_match_data(&pdev->dev);
+	pc->clk_rate = clk_get_rate(pc->clk);
+
+	ret = clk_enable(pc->clk);
+	if (ret)
+		return ret;
+	ret = clk_enable(pc->pclk);
+	if (ret)
+		goto disable_clk;
+
+	ret = rockchip_pwm_register(pdev, chip, clk_src_sel, &enabled);
+	clk_disable(pc->pclk);
+	/* A running PWM owns one functional clock reference. */
+	if (!ret && enabled)
+		return 0;
+disable_clk:
+	clk_disable(pc->clk);
+	return ret;
 }
 
 static void rockchip_pwm_remove(struct platform_device *pdev)
@@ -2726,9 +2727,6 @@ static void rockchip_pwm_remove(struct platform_device *pdev)
 
 	if (pc->oneshot_en)
 		clk_disable(pc->pclk);
-	clk_unprepare(pc->clk_osc);
-	clk_unprepare(pc->pclk);
-	clk_unprepare(pc->clk);
 }
 
 static struct platform_driver rockchip_pwm_driver = {
