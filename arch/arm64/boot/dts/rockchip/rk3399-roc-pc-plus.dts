@@ -306,3 +306,7 @@
 		};
 	};
 };
+
+&{/watchdog@ff848000} {
+	resets = <&cru SRST_P_WDT0>;
+};
