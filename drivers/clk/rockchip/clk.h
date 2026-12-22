@@ -884,6 +884,7 @@ struct rockchip_pll_clock {
 		.rate_table	= _rtable,				\
 	}
 
+int rockchip_pll_sync_parent(struct clk *clk);
 struct clk *rockchip_clk_register_pll(struct rockchip_clk_provider *ctx,
 		enum rockchip_pll_type pll_type,
 		const char *name, const char *const *parent_names,

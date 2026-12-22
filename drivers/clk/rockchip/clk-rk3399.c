@@ -1612,8 +1612,6 @@ static int protect_clocks[] = {
 };
 
 #ifndef MODULE
-static struct clk *station_p1_bpll __initdata;
-
 /*
  * After kexec the big cluster can still be offline when the CRU is
  * registered. Firmware restores the BPLL mux when the cluster wakes.
@@ -1622,23 +1620,23 @@ static struct clk *station_p1_bpll __initdata;
  */
 static int __init station_p1_sync_bpll(void)
 {
-	struct clk_hw *mux, *pll;
+	struct of_phandle_args spec = { .args_count = 1, .args = { PLL_APLLB } };
+	struct clk *clk;
 	int ret;
 
-	if (IS_ERR_OR_NULL(station_p1_bpll) ||
-	    !of_machine_is_compatible("firefly,roc-rk3399-pc-plus"))
-		return 0;
-	if (((readl(rk3399_cru_base + RK3399_PLL_CON(11)) >> 8) & 3) != 1)
+	if (!of_machine_is_compatible("firefly,roc-rk3399-pc-plus"))
 		return 0;
 
-	mux = __clk_get_hw(station_p1_bpll);
-	pll = clk_hw_get_parent_by_index(mux, 1);
-	if (!pll || clk_hw_get_parent(mux) == pll)
-		return 0;
+	spec.np = of_find_compatible_node(NULL, NULL, "rockchip,rk3399-cru");
+	if (!spec.np)
+		return -ENODEV;
+	clk = of_clk_get_from_provider(&spec);
+	of_node_put(spec.np);
+	if (IS_ERR(clk))
+		return PTR_ERR(clk);
 
-	ret = clk_set_parent(station_p1_bpll, pll->clk);
-	pr_info("Station P1: BPLL parent resync: %d, rate %lu Hz\n",
-		ret, clk_get_rate(station_p1_bpll));
+	ret = rockchip_pll_sync_parent(clk);
+	clk_put(clk);
 	return ret;
 }
 arch_initcall(station_p1_sync_bpll);
@@ -1684,10 +1682,6 @@ static void __init rk3399_clk_init(struct device_node *np)
 			4, clks[PLL_APLLB], clks[PLL_GPLL],
 			&rk3399_cpuclkb_data, rk3399_cpuclkb_rates,
 			ARRAY_SIZE(rk3399_cpuclkb_rates));
-
-#ifndef MODULE
-	station_p1_bpll = clks[PLL_APLLB];
-#endif
 
 	rockchip_register_softrst(np, 21, reg_base + RK3399_SOFTRST_CON(0),
 				  ROCKCHIP_SOFTRST_HIWORD_MASK);

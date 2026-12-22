@@ -1738,6 +1738,23 @@ int rockchip_pll_clk_compensation(struct clk *clk, int ppm)
 EXPORT_SYMBOL(rockchip_pll_clk_compensation);
 #endif
 
+/* Firmware may restore the PLL after its mux was registered in slow mode. */
+int rockchip_pll_sync_parent(struct clk *clk)
+{
+	struct clk_hw *mux = __clk_get_hw(clk);
+	struct clk_hw *parent;
+
+	if (clk_mux_ops.get_parent(mux) != PLL_MODE_NORM)
+		return 0;
+	parent = clk_hw_get_parent_by_index(mux, PLL_MODE_NORM);
+	if (!parent)
+		return -ENOENT;
+	if (parent == clk_hw_get_parent(mux))
+		return 0;
+
+	return clk_set_parent(clk, parent->clk);
+}
+
 /*
  * Common registering of pll clocks
  */
