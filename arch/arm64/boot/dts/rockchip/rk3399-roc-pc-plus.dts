@@ -339,3 +339,84 @@
 	assigned-clock-parents = <&cru PLL_GPLL>;
 	assigned-clock-rates = <198000000>;
 };
+
+/* Station P1 R7: describe the two physically separate unified L2 caches. */
+&{/cpus} {
+	p1_l2_l: l2-cache-cluster0 {
+		compatible = "cache";
+		cache-level = <2>;
+		cache-unified;
+		cache-size = <524288>;
+		cache-line-size = <64>;
+		cache-sets = <512>;
+	};
+
+	p1_l2_b: l2-cache-cluster1 {
+		compatible = "cache";
+		cache-level = <2>;
+		cache-unified;
+		cache-size = <1048576>;
+		cache-line-size = <64>;
+		cache-sets = <1024>;
+	};
+};
+
+&cpu_l0 {
+	i-cache-size = <32768>;
+	i-cache-line-size = <64>;
+	i-cache-sets = <256>;
+	d-cache-size = <32768>;
+	d-cache-line-size = <64>;
+	d-cache-sets = <128>;
+	next-level-cache = <&p1_l2_l>;
+};
+
+&cpu_l1 {
+	i-cache-size = <32768>;
+	i-cache-line-size = <64>;
+	i-cache-sets = <256>;
+	d-cache-size = <32768>;
+	d-cache-line-size = <64>;
+	d-cache-sets = <128>;
+	next-level-cache = <&p1_l2_l>;
+};
+
+&cpu_l2 {
+	i-cache-size = <32768>;
+	i-cache-line-size = <64>;
+	i-cache-sets = <256>;
+	d-cache-size = <32768>;
+	d-cache-line-size = <64>;
+	d-cache-sets = <128>;
+	next-level-cache = <&p1_l2_l>;
+};
+
+&cpu_l3 {
+	i-cache-size = <32768>;
+	i-cache-line-size = <64>;
+	i-cache-sets = <256>;
+	d-cache-size = <32768>;
+	d-cache-line-size = <64>;
+	d-cache-sets = <128>;
+	next-level-cache = <&p1_l2_l>;
+};
+
+&cpu_b0 {
+	i-cache-size = <49152>;
+	i-cache-line-size = <64>;
+	i-cache-sets = <256>;
+	d-cache-size = <32768>;
+	d-cache-line-size = <64>;
+	d-cache-sets = <256>;
+	next-level-cache = <&p1_l2_b>;
+};
+
+&cpu_b1 {
+	i-cache-size = <49152>;
+	i-cache-line-size = <64>;
+	i-cache-sets = <256>;
+	d-cache-size = <32768>;
+	d-cache-line-size = <64>;
+	d-cache-sets = <256>;
+	next-level-cache = <&p1_l2_b>;
+};
