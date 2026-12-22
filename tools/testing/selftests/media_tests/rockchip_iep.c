@@ -20,7 +20,19 @@
 
 static int W = 640, H = 480, Y, N, bff;
 static unsigned char *maps[3][6];
+static unsigned int lengths[3][6];
 static int fd;
+
+static void finish(void)
+{
+	int t, i;
+
+	check(close(fd) == 0);
+	for (t = 0; t < 3; t++)
+		for (i = 0; i < 6; i++)
+			if (lengths[t][i])
+				check(munmap(maps[t][i], lengths[t][i]) == 0);
+}
 
 static void setup(enum v4l2_buf_type t, int count)
 {
@@ -53,6 +65,7 @@ static void setup(enum v4l2_buf_type t, int count)
 			mmap(NULL, b.length, PROT_READ | PROT_WRITE, MAP_SHARED,
 			     fd, b.m.offset);
 		check(p != MAP_FAILED);
+		lengths[t][i] = b.length;
 		if (out) {
 			for (int y = 0; y < H; y++)
 				memset(p + y * W, (y & 1 ? 95 : 40) + i * 25,
@@ -105,7 +118,7 @@ int main(int argc, char **argv)
 	if (argc == 3) {
 		if (!strcmp(argv[2], "release")) {
 			usleep(500);
-			close(fd);
+			finish();
 			puts("early release PASS");
 			return 0;
 		}
@@ -117,14 +130,11 @@ int main(int argc, char **argv)
 			check(!ioctl(fd, VIDIOC_STREAMOFF, &out));
 			check(!ioctl(fd, VIDIOC_STREAMOFF, &in));
 		}
-		close(fd);
+		finish();
 		puts("early streamoff PASS");
 		return 0;
 	}
-	const long stamps[] = { 20, 20, 20, 21, 21, 22 };
-	const int luma[2][6] = { { 40, 95, 95, 65, 120, 90 },
-				 { 95, 40, 40, 120, 65, 145 } };
-	int first = -1, changed = 0, bad = 0;
+	int bad = 0;
 
 	for (int i = 0; i < 6; i++) {
 		struct pollfd p = { .fd = fd, .events = POLLIN };
@@ -146,20 +156,16 @@ int main(int argc, char **argv)
 		       b.timestamp.tv_sec, b.sequence, V4L2_FIELD_NONE);
 		bad += b.field != V4L2_FIELD_NONE ||
 		       b.sequence != (unsigned int)i ||
-		       b.timestamp.tv_sec != stamps[i];
-		check(abs(mean - luma[bff][i]) <= 2);
-		if (first == -1)
-			first = mean;
-		if (mean != first)
-			changed++;
+		       b.timestamp.tv_sec != 20 + i / 2;
+		/* Derive each field from the input pattern, not the device output. */
+		bad += abs(mean - (40 + 25 * (i / 2) + 55 * ((i & 1) ^ bff))) > 2;
 	}
 	check(!ioctl(fd, VIDIOC_STREAMOFF, &out));
 	check(!ioctl(fd, VIDIOC_STREAMOFF, &in));
-	check(changed > 0);
 	if (bad) {
-		fprintf(stderr, "metadata mismatches %d\n", bad);
+		fprintf(stderr, "field or metadata mismatches %d\n", bad);
 		return 3;
 	}
-	close(fd);
+	finish();
 	puts("V4L2 IEP 3 interlaced inputs to 6 outputs PASS");
 }
