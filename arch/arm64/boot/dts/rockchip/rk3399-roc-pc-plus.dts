@@ -310,3 +310,17 @@
 &{/watchdog@ff848000} {
 	resets = <&cru SRST_P_WDT0>;
 };
+
+/* Use the nominal CPU voltages. There is no soc-thermal zone on this board. */
+&cluster0_opp {
+	/delete-property/ rockchip,pvtm-voltage-sel;
+	/delete-property/ rockchip,bin-scaling-sel;
+	/delete-property/ rockchip,avs-scale;
+	/delete-property/ rockchip,pvtm-thermal-zone;
+};
+&cluster1_opp {
+	/delete-property/ rockchip,pvtm-voltage-sel;
+	/delete-property/ rockchip,bin-scaling-sel;
+	/delete-property/ rockchip,avs-scale;
+	/delete-property/ rockchip,pvtm-thermal-zone;
+};
