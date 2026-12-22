@@ -324,3 +324,18 @@
 	/delete-property/ rockchip,avs-scale;
 	/delete-property/ rockchip,pvtm-thermal-zone;
 };
+
+/* Keep the display buses off VPLL, which follows the HDMI pixel clock.
+ * GPLL / 3 gives 198 MHz ACLK, with the bootloader's /2 HCLK at 99 MHz.
+ */
+&vopb {
+	assigned-clocks = <&cru ACLK_VOP0_PRE>;
+	assigned-clock-parents = <&cru PLL_GPLL>;
+	assigned-clock-rates = <198000000>;
+};
+
+&vopl {
+	assigned-clocks = <&cru ACLK_VOP1_PRE>;
+	assigned-clock-parents = <&cru PLL_GPLL>;
+	assigned-clock-rates = <198000000>;
+};
