@@ -968,77 +968,67 @@ error:
 	v4l2_m2m_job_finish(iep->m2m_dev, ctx->fh.m2m_ctx);
 }
 
+static void iep_release_device(struct v4l2_device *v4l2_dev)
+{
+	struct rockchip_iep *iep = container_of(v4l2_dev, struct rockchip_iep, v4l2_dev);
+
+	v4l2_m2m_release(iep->m2m_dev);
+	kfree(iep);
+}
+
 static int iep_probe(struct platform_device *pdev)
 {
 	struct rockchip_iep *iep;
 	struct video_device *vfd;
-	struct resource *res;
-	int ret = 0;
-	int irq;
+	int ret;
 
-	if (!pdev->dev.of_node)
-		return -ENODEV;
-
-	iep = devm_kzalloc(&pdev->dev, sizeof(*iep), GFP_KERNEL);
+	iep = kzalloc(sizeof(*iep), GFP_KERNEL);
 	if (!iep)
 		return -ENOMEM;
 
 	platform_set_drvdata(pdev, iep);
 	iep->dev = &pdev->dev;
 	iep->vfd = iep_video_device;
-
 	ret = iep_parse_dt(iep);
 	if (ret)
-		return dev_err_probe(iep->dev, ret, "Unable to parse OF data\n");
+		goto err_free;
 
-	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
-
-	iep->regs = devm_ioremap_resource(iep->dev, res);
+	iep->regs = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(iep->regs)) {
 		ret = PTR_ERR(iep->regs);
-		goto err_put_clk;
+		goto err_free;
 	}
 
-	ret = dma_set_coherent_mask(&pdev->dev, DMA_BIT_MASK(32));
-	if (ret) {
-		dev_err(&pdev->dev, "Could not set DMA coherent mask.\n");
-		goto err_put_clk;
-	}
-
-	vb2_dma_contig_set_max_seg_size(&pdev->dev, DMA_BIT_MASK(32));
-
-	irq = platform_get_irq(pdev, 0);
-	if (irq < 0) {
-		ret = irq;
-		goto err_put_clk;
+	ret = dma_set_mask_and_coherent(iep->dev, DMA_BIT_MASK(32));
+	if (ret)
+		goto err_free;
+	ret = vb2_dma_contig_set_max_seg_size(iep->dev, DMA_BIT_MASK(32));
+	if (ret)
+		goto err_free;
+	iep->irq = platform_get_irq(pdev, 0);
+	if (iep->irq < 0) {
+		ret = iep->irq;
+		goto err_free;
 	}
 
 	spin_lock_init(&iep->irq_lock);
 	init_completion(&iep->frame_done);
 
 	/* IRQ is shared with IOMMU */
-	ret = devm_request_irq(iep->dev, irq, iep_isr, IRQF_SHARED,
-			       dev_name(iep->dev), iep);
-	if (ret < 0) {
-		dev_err(iep->dev, "failed to request irq\n");
-		goto err_put_clk;
-	}
+	ret = request_irq(iep->irq, iep_isr, IRQF_SHARED, dev_name(iep->dev), iep);
+	if (ret)
+		goto err_free;
 
 	mutex_init(&iep->mutex);
 
 	ret = v4l2_device_register(&pdev->dev, &iep->v4l2_dev);
-	if (ret) {
-		dev_err(iep->dev, "Failed to register V4L2 device\n");
+	if (ret)
+		goto err_irq;
 
-		return ret;
-	}
-
+	iep->v4l2_dev.release = iep_release_device;
 	vfd = &iep->vfd;
 	vfd->lock = &iep->mutex;
 	vfd->v4l2_dev = &iep->v4l2_dev;
-
-	snprintf(vfd->name, sizeof(vfd->name), "%s",
-		 iep_video_device.name);
 
 	video_set_drvdata(vfd, iep);
 
@@ -1055,7 +1045,7 @@ static int iep_probe(struct platform_device *pdev)
 	pm_runtime_use_autosuspend(iep->dev);
 	pm_runtime_enable(iep->dev);
 
-	ret = video_register_device(vfd, VFL_TYPE_VIDEO, 0);
+	ret = video_register_device(vfd, VFL_TYPE_VIDEO, -1);
 	if (ret) {
 		v4l2_err(&iep->v4l2_dev, "Failed to register video device\n");
 
@@ -1068,27 +1058,39 @@ static int iep_probe(struct platform_device *pdev)
 	return 0;
 
 err_m2m:
+	pm_runtime_disable(iep->dev);
+	pm_runtime_dont_use_autosuspend(iep->dev);
 	v4l2_m2m_release(iep->m2m_dev);
 err_v4l2:
 	v4l2_device_unregister(&iep->v4l2_dev);
-err_put_clk:
-	pm_runtime_dont_use_autosuspend(iep->dev);
-	pm_runtime_disable(iep->dev);
-
-return ret;
+err_irq:
+	free_irq(iep->irq, iep);
+err_free:
+	kfree(iep);
+	return dev_err_probe(&pdev->dev, ret, "IEP probe failed\n");
 }
 
 static void iep_remove(struct platform_device *pdev)
 {
 	struct rockchip_iep *iep = platform_get_drvdata(pdev);
+	struct v4l2_fh *fh;
 
 	video_unregister_device(&iep->vfd);
+	/* Open and close serialize fh_list changes with the video mutex. */
+	mutex_lock(&iep->mutex);
 	v4l2_m2m_suspend(iep->m2m_dev);
-	pm_runtime_dont_use_autosuspend(iep->dev);
+	list_for_each_entry(fh, &iep->vfd.fh_list, list) {
+		v4l2_m2m_streamoff(NULL, fh->m2m_ctx, V4L2_BUF_TYPE_VIDEO_OUTPUT);
+		v4l2_m2m_streamoff(NULL, fh->m2m_ctx, V4L2_BUF_TYPE_VIDEO_CAPTURE);
+	}
+	mutex_unlock(&iep->mutex);
+	free_irq(iep->irq, iep);
+	pm_runtime_get_noresume(iep->dev);
+	pm_runtime_put_sync_suspend(iep->dev);
 	pm_runtime_disable(iep->dev);
-
-	v4l2_m2m_release(iep->m2m_dev);
+	pm_runtime_dont_use_autosuspend(iep->dev);
 	v4l2_device_unregister(&iep->v4l2_dev);
+	v4l2_device_put(&iep->v4l2_dev);
 }
 
 static int __maybe_unused iep_runtime_suspend(struct device *dev)
