@@ -59,6 +59,7 @@ struct iep_ctx {
 	u32 dst_sequence;
 
 	struct work_struct job_work;
+	struct mutex job_lock;
 	bool job_abort;
 };
 
@@ -76,6 +77,7 @@ struct rockchip_iep {
 	struct reset_control *rst;
 	int irq;
 	bool offline;
+	struct iep_ctx *stuck;
 
 	/* Shared IRQ: only touch powered registers for an armed frame. */
 	spinlock_t irq_lock;

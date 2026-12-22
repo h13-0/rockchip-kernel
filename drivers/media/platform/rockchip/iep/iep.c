@@ -212,7 +212,8 @@ static int iep_job_ready(void *priv)
 {
 	struct iep_ctx *ctx = priv;
 
-	return !v4l2_m2m_get_src_vq(ctx->fh.m2m_ctx)->error &&
+	return !READ_ONCE(ctx->job_abort) &&
+	       !v4l2_m2m_get_src_vq(ctx->fh.m2m_ctx)->error &&
 	       v4l2_m2m_num_dst_bufs_ready(ctx->fh.m2m_ctx) >= 2 &&
 	       v4l2_m2m_num_src_bufs_ready(ctx->fh.m2m_ctx) >= 1;
 }
@@ -468,6 +469,7 @@ static int iep_open(struct file *file)
 	v4l2_fh_init(&ctx->fh, video_devdata(file));
 	file->private_data = &ctx->fh;
 	ctx->iep = iep;
+	mutex_init(&ctx->job_lock);
 	INIT_WORK(&ctx->job_work, iep_job_work);
 
 	ctx->fh.m2m_ctx = v4l2_m2m_ctx_init(iep->m2m_dev, ctx,
@@ -493,18 +495,45 @@ err_free:
 	return ret;
 }
 
+/*
+ * STREAMOFF and close must know whether it is safe to enter vb2 teardown.
+ * Stop new DMA before waiting for an in-flight field. The worker never
+ * takes the video mutex, and checks job_abort under job_lock.
+ */
+static bool iep_cancel(struct iep_ctx *ctx)
+{
+	iep_job_abort(ctx);
+	guard(mutex)(&ctx->job_lock);
+	return READ_ONCE(ctx->iep->stuck) != ctx;
+}
+
+static int iep_streamoff(struct file *file, void *priv, enum v4l2_buf_type type)
+{
+	struct iep_ctx *ctx = container_of(priv, struct iep_ctx, fh);
+	int ret;
+
+	if (!iep_cancel(ctx))
+		return -EIO;
+
+	ret = v4l2_m2m_ioctl_streamoff(file, priv, type);
+	WRITE_ONCE(ctx->job_abort, false);
+	return ret;
+}
+
 static int iep_release(struct file *file)
 {
 	struct rockchip_iep *iep = video_drvdata(file);
-	struct iep_ctx *ctx = container_of(file->private_data,
-						   struct iep_ctx, fh);
+	struct iep_ctx *ctx = container_of(file->private_data, struct iep_ctx, fh);
+	bool safe;
 
 	mutex_lock(&iep->mutex);
-
+	safe = iep_cancel(ctx);
 	v4l2_fh_del(&ctx->fh);
 	v4l2_fh_exit(&ctx->fh);
-	v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
-	kfree(ctx);
+	if (safe) {
+		v4l2_m2m_ctx_release(ctx->fh.m2m_ctx);
+		kfree(ctx);
+	}
 
 	mutex_unlock(&iep->mutex);
 	return 0;
@@ -710,7 +739,7 @@ static const struct v4l2_ioctl_ops iep_ioctl_ops = {
 	.vidioc_expbuf			= v4l2_m2m_ioctl_expbuf,
 
 	.vidioc_streamon		= v4l2_m2m_ioctl_streamon,
-	.vidioc_streamoff		= v4l2_m2m_ioctl_streamoff,
+	.vidioc_streamoff		= iep_streamoff,
 };
 
 static const struct video_device iep_video_device = {
@@ -732,10 +761,6 @@ static int iep_parse_dt(struct rockchip_iep *iep)
 	iep->ahb_clk = devm_clk_get(iep->dev, "ahb");
 	if (IS_ERR(iep->ahb_clk))
 		return PTR_ERR(iep->ahb_clk);
-
-	iep->rst = devm_reset_control_array_get_exclusive(iep->dev);
-	if (IS_ERR(iep->rst))
-		return PTR_ERR(iep->rst);
 
 	return clk_set_rate(iep->axi_clk, 300000000);
 }
@@ -850,6 +875,9 @@ static void iep_job_work(struct work_struct *work)
 	unsigned int i;
 	int ret = 0;
 
+	guard(mutex)(&ctx->job_lock);
+	if (READ_ONCE(ctx->job_abort))
+		goto finish;
 	if (READ_ONCE(iep->offline))
 		goto error;
 
@@ -881,18 +909,22 @@ static void iep_job_work(struct work_struct *work)
 	}
 	v4l2_m2m_buf_done(v4l2_m2m_src_buf_remove(m2m),
 			  ret ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
-	v4l2_m2m_job_finish(iep->m2m_dev, m2m);
-	return;
+	goto finish;
 
 error:
 	vb2_queue_error(v4l2_m2m_get_src_vq(ctx->fh.m2m_ctx));
 	vb2_queue_error(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx));
-	/* No bus fence: the running job must retain its buffers and PM
-	 * reference. Only a system reset can safely release this job.
+	/*
+	 * Without a DMA fence, keep this pair of queues and its runtime
+	 * PM reference until reboot. Retire the scheduler job regardless:
+	 * other file handles must still be able to close.
 	 */
-	if (ret == -EBUSY)
-		return;
-	v4l2_m2m_job_finish(iep->m2m_dev, ctx->fh.m2m_ctx);
+	if (ret == -EBUSY) {
+		WRITE_ONCE(iep->stuck, ctx);
+		v4l2_device_get(&iep->v4l2_dev);
+	}
+finish:
+	v4l2_m2m_job_finish(iep->m2m_dev, m2m);
 }
 
 static void iep_release_device(struct v4l2_device *v4l2_dev)
@@ -941,10 +973,16 @@ static int iep_probe(struct platform_device *pdev)
 	spin_lock_init(&iep->irq_lock);
 	init_completion(&iep->frame_done);
 
+	iep->rst = of_reset_control_array_get_exclusive(iep->dev->of_node);
+	if (IS_ERR(iep->rst)) {
+		ret = PTR_ERR(iep->rst);
+		goto err_free;
+	}
+
 	/* IRQ is shared with IOMMU */
 	ret = request_irq(iep->irq, iep_isr, IRQF_SHARED, dev_name(iep->dev), iep);
 	if (ret)
-		goto err_free;
+		goto err_reset;
 
 	mutex_init(&iep->mutex);
 
@@ -992,6 +1030,8 @@ err_v4l2:
 	v4l2_device_unregister(&iep->v4l2_dev);
 err_irq:
 	free_irq(iep->irq, iep);
+err_reset:
+	reset_control_put(iep->rst);
 err_free:
 	kfree(iep);
 	return dev_err_probe(&pdev->dev, ret, "IEP probe failed\n");
@@ -1007,13 +1047,21 @@ static void iep_remove(struct platform_device *pdev)
 	mutex_lock(&iep->mutex);
 	v4l2_m2m_suspend(iep->m2m_dev);
 	list_for_each_entry(fh, &iep->vfd.fh_list, list) {
+		if (iep->stuck && fh == &iep->stuck->fh)
+			continue;
 		v4l2_m2m_streamoff(NULL, fh->m2m_ctx, V4L2_BUF_TYPE_VIDEO_OUTPUT);
 		v4l2_m2m_streamoff(NULL, fh->m2m_ctx, V4L2_BUF_TYPE_VIDEO_CAPTURE);
 	}
 	mutex_unlock(&iep->mutex);
 	free_irq(iep->irq, iep);
-	pm_runtime_get_noresume(iep->dev);
-	pm_runtime_put_sync_suspend(iep->dev);
+	/* Retain exclusive resets to prevent rebind over unfenced DMA. */
+	if (iep->stuck) {
+		flush_work(&iep->stuck->job_work);
+	} else {
+		pm_runtime_get_noresume(iep->dev);
+		pm_runtime_put_sync_suspend(iep->dev);
+		reset_control_put(iep->rst);
+	}
 	pm_runtime_disable(iep->dev);
 	pm_runtime_dont_use_autosuspend(iep->dev);
 	v4l2_device_unregister(&iep->v4l2_dev);
@@ -1063,7 +1111,7 @@ static int __maybe_unused iep_suspend(struct device *dev)
 	int ret;
 
 	v4l2_m2m_suspend(iep->m2m_dev);
-	ret = pm_runtime_force_suspend(dev);
+	ret = READ_ONCE(iep->stuck) ? -EBUSY : pm_runtime_force_suspend(dev);
 	if (ret)
 		v4l2_m2m_resume(iep->m2m_dev);
 	return ret;
