@@ -492,3 +492,18 @@
 		reset-names = "master", "slave", "crypto-rst";
 	};
 };
+
+&iep {
+	compatible = "rockchip,rk3399-iep", "rockchip,rk3228-iep";
+	interrupt-names = "iep";
+	resets = <&cru SRST_A_IEP>, <&cru SRST_H_IEP>;
+	clock-names = "axi", "ahb";
+	/delete-property/ iommu_enabled;
+	/delete-property/ allocator;
+	/delete-property/ version;
+	status = "okay";
+};
+
+&iep_mmu {
+	status = "okay";
+};
