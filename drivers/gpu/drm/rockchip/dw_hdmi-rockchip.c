@@ -1859,6 +1859,7 @@ dw_hdmi_rockchip_destroy_properties(struct drm_connector *connector,
 	}
 
 	if (hdmi->mode_color_capacity) {
+		drm_property_replace_blob(&hdmi->mode_color_caps_ptr, NULL);
 		kfree(hdmi->mode_color_caps);
 		hdmi->mode_color_caps = NULL;
 		drm_property_destroy(connector->dev, hdmi->mode_color_capacity);
