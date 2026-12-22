@@ -18,6 +18,9 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/reset.h>
+#include <soc/rockchip/pm_domains.h>
+#include <soc/rockchip/rockchip_iommu.h>
 
 #include <media/v4l2-device.h>
 #include <media/v4l2-ctrls.h>
@@ -76,36 +79,21 @@ static struct iep_fmt formats[] = {
 	},
 };
 
-static struct iep_fmt *iep_fmt_find(struct v4l2_pix_format *pix_fmt)
+static struct iep_fmt *iep_fmt_find(u32 fourcc)
 {
 	unsigned int i;
 
 	for (i = 0; i < ARRAY_SIZE(formats); i++) {
-		if (formats[i].fourcc == pix_fmt->pixelformat)
+		if (formats[i].fourcc == fourcc)
 			return &formats[i];
 	}
 
 	return NULL;
 }
 
-static bool iep_check_pix_format(u32 pixelformat)
-{
-	unsigned int i;
-
-	for (i = 0; i < ARRAY_SIZE(formats); i++)
-		if (formats[i].fourcc == pixelformat)
-			return true;
-
-	return false;
-}
-
 static struct vb2_v4l2_buffer *iep_m2m_next_dst_buf(struct iep_ctx *ctx)
 {
 	struct vb2_v4l2_buffer *dst_buf = v4l2_m2m_next_dst_buf(ctx->fh.m2m_ctx);
-
-	/* application has set a dst sequence: take it as start point */
-	if (ctx->dst_sequence == 0 && dst_buf->sequence > 0)
-		ctx->dst_sequence = dst_buf->sequence;
 
 	dst_buf->sequence = ctx->dst_sequence++;
 
@@ -151,8 +139,6 @@ static void iep_setup_formats(struct iep_ctx *ctx)
 		       IEP_DST_FMT_MASK | IEP_DST_FMT_SWP_MASK(ctx->dst_fmt.hw_fmt->hw_format),
 		       IEP_DST_FMT(ctx->dst_fmt.hw_fmt->hw_format,
 				   ctx->dst_fmt.hw_fmt->color_swap));
-
-	ctx->fmt_changed = false;
 }
 
 static void iep_dein_init(struct rockchip_iep *iep)
@@ -177,41 +163,18 @@ static void iep_dein_init(struct rockchip_iep *iep)
 
 static void iep_init(struct rockchip_iep *iep)
 {
-	iep_write(iep, IEP_CONFIG0,
-		  IEP_DEIN_MODE(IEP_DEIN_MODE_BYPASS) // |
-		  //IEP_YUV_ENHNC_EN
-	);
-
-	/* TODO: B/S/C/H works
-	 *  only in 1-frame-out modes
-	iep_write(iep, IEP_ENH_YUV_CNFG_0,
-		  YUV_BRIGHTNESS(0) |
-		  YUV_CONTRAST(128) |
-		  YUV_SATURATION(128));
-
-	iep_write(iep, IEP_ENH_YUV_CNFG_1,
-		  YUV_COS_HUE(255) |
-		  YUV_SIN_HUE(255));
-
-	iep_write(iep, IEP_ENH_YUV_CNFG_2,
-		  YUV_VIDEO_MODE(VIDEO_MODE_NORMAL_VIDEO));
-
-	*/
-
+	iep_write(iep, IEP_CONFIG0, IEP_DEIN_MODE(IEP_DEIN_MODE_BYPASS));
 	/* reset frame counter */
 	iep_write(iep, IEP_FRM_CNT, 0);
+	iep_dein_init(iep);
 }
 
-static void iep_start_frame(void *priv)
+static void iep_start_frame(struct iep_ctx *ctx)
 {
-	struct iep_ctx *ctx = priv;
 	struct rockchip_iep *iep = ctx->iep;
 	struct vb2_v4l2_buffer *src, *dst;
 	unsigned int dein_mode;
 	dma_addr_t addr;
-
-	if (ctx->fmt_changed)
-		iep_setup_formats(ctx);
 
 	if (ctx->prev_src_buf)
 		dein_mode = IEP_DEIN_MODE_I4O2;
@@ -270,7 +233,6 @@ static void iep_start_frame(void *priv)
 	}
 
 	v4l2_m2m_buf_copy_metadata(src, dst, true);
-
 	dst->field = V4L2_FIELD_NONE;
 
 	iep_write(iep, IEP_DEIN_OUT_IMG1_Y(ctx->field_bff), addr);
@@ -298,14 +260,15 @@ static void iep_device_run(void *priv)
 	struct iep_ctx *ctx = priv;
 
 	/* One owner for both fields, including lost-IRQ and STREAMOFF paths. */
-	schedule_work(&ctx->iep->job_work);
+	schedule_work(&ctx->job_work);
 }
 
 static int iep_job_ready(void *priv)
 {
 	struct iep_ctx *ctx = priv;
 
-	return v4l2_m2m_num_dst_bufs_ready(ctx->fh.m2m_ctx) >= 2 &&
+	return !v4l2_m2m_get_src_vq(ctx->fh.m2m_ctx)->error &&
+	       v4l2_m2m_num_dst_bufs_ready(ctx->fh.m2m_ctx) >= 2 &&
 	       v4l2_m2m_num_src_bufs_ready(ctx->fh.m2m_ctx) >= 1;
 }
 
@@ -417,7 +380,6 @@ static int iep_start_streaming(struct vb2_queue *vq, unsigned int count)
 			ctx->src_fmt.pix.field == V4L2_FIELD_INTERLACED_BT;
 		ctx->field_bff = ctx->field_order_bff;
 
-		ctx->src_sequence = 0;
 		ctx->dst_sequence = 0;
 
 		ctx->prev_src_buf = NULL;
@@ -425,8 +387,6 @@ static int iep_start_streaming(struct vb2_queue *vq, unsigned int count)
 		ctx->dst0_buf = NULL;
 		ctx->dst1_buf = NULL;
 		ctx->dst_buffs_done = 0;
-
-		ctx->fmt_changed = true;
 	}
 
 	return 0;
@@ -441,6 +401,8 @@ static void iep_stop_streaming(struct vb2_queue *vq)
 {
 	struct iep_ctx *ctx = vb2_get_drv_priv(vq);
 
+	/* job_finish wakes STREAMOFF before its final scheduler access. */
+	flush_work(&ctx->job_work);
 	if (V4L2_TYPE_IS_OUTPUT(vq->type)) {
 		pm_runtime_mark_last_busy(ctx->iep->dev);
 		pm_runtime_put_autosuspend(ctx->iep->dev);
@@ -509,7 +471,7 @@ static void iep_prepare_format(struct v4l2_pix_format *pix_fmt)
 	unsigned int width = pix_fmt->width;
 	unsigned int sizeimage, bytesperline;
 
-	struct iep_fmt *hw_fmt = iep_fmt_find(pix_fmt);
+	struct iep_fmt *hw_fmt = iep_fmt_find(pix_fmt->pixelformat);
 
 	if (!hw_fmt) {
 		hw_fmt = &formats[0];
@@ -532,6 +494,8 @@ static void iep_prepare_format(struct v4l2_pix_format *pix_fmt)
 	pix_fmt->sizeimage = sizeimage;
 }
 
+static void iep_job_work(struct work_struct *work);
+
 static int iep_open(struct file *file)
 {
 	struct rockchip_iep *iep = video_drvdata(file);
@@ -541,6 +505,11 @@ static int iep_open(struct file *file)
 
 	if (mutex_lock_interruptible(&iep->mutex))
 		return -ERESTARTSYS;
+
+	if (!video_is_registered(&iep->vfd) || READ_ONCE(iep->offline)) {
+		mutex_unlock(&iep->mutex);
+		return -ENODEV;
+	}
 
 	ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
 	if (!ctx) {
@@ -569,12 +538,11 @@ static int iep_open(struct file *file)
 	ctx->dst_fmt.y_stride = IEP_Y_STRIDE(ctx->dst_fmt.pix.width, ctx->dst_fmt.pix.height);
 	ctx->dst_fmt.uv_stride = IEP_UV_STRIDE(ctx->dst_fmt.pix.width, ctx->dst_fmt.pix.height,
 					       ctx->dst_fmt.hw_fmt->uv_factor);
-	/* ensure fmts are written to HW */
-	ctx->fmt_changed = true;
 
 	v4l2_fh_init(&ctx->fh, video_devdata(file));
 	file->private_data = &ctx->fh;
 	ctx->iep = iep;
+	INIT_WORK(&ctx->job_work, iep_job_work);
 
 	ctx->fh.m2m_ctx = v4l2_m2m_ctx_init(iep->m2m_dev, ctx,
 					    &iep_queue_init);
@@ -657,7 +625,7 @@ static int iep_enum_framesizes(struct file *file, void *priv,
 	if (fsize->index != 0)
 		return -EINVAL;
 
-	if (!iep_check_pix_format(fsize->pixel_format))
+	if (!iep_fmt_find(fsize->pixel_format))
 		return -EINVAL;
 
 	fsize->type = V4L2_FRMSIZE_TYPE_STEPWISE;
@@ -745,7 +713,7 @@ static int iep_s_fmt_vid_out(struct file *file, void *priv,
 		return -EBUSY;
 
 	ctx->src_fmt.pix = f->fmt.pix;
-	ctx->src_fmt.hw_fmt = iep_fmt_find(&f->fmt.pix);
+	ctx->src_fmt.hw_fmt = iep_fmt_find(f->fmt.pix.pixelformat);
 	ctx->src_fmt.y_stride = IEP_Y_STRIDE(f->fmt.pix.width, f->fmt.pix.height);
 	ctx->src_fmt.uv_stride = IEP_UV_STRIDE(f->fmt.pix.width, f->fmt.pix.height,
 					       ctx->src_fmt.hw_fmt->uv_factor);
@@ -763,8 +731,6 @@ static int iep_s_fmt_vid_out(struct file *file, void *priv,
 	ctx->dst_fmt.y_stride = IEP_Y_STRIDE(f->fmt.pix.width, f->fmt.pix.height);
 	ctx->dst_fmt.uv_stride = IEP_UV_STRIDE(f->fmt.pix.width, f->fmt.pix.height,
 					       ctx->dst_fmt.hw_fmt->uv_factor);
-
-	ctx->fmt_changed = true;
 
 	return 0;
 }
@@ -784,18 +750,12 @@ static int iep_s_fmt_vid_cap(struct file *file, void *priv,
 	if (vb2_is_busy(vq))
 		return -EBUSY;
 
-	/* scaling is not supported */
-	f->fmt.pix.width = ctx->src_fmt.pix.width;
-	f->fmt.pix.height = ctx->src_fmt.pix.height;
-
 	ctx->dst_fmt.pix = f->fmt.pix;
-	ctx->dst_fmt.hw_fmt = iep_fmt_find(&f->fmt.pix);
+	ctx->dst_fmt.hw_fmt = iep_fmt_find(f->fmt.pix.pixelformat);
 
 	ctx->dst_fmt.y_stride = IEP_Y_STRIDE(f->fmt.pix.width, f->fmt.pix.height);
 	ctx->dst_fmt.uv_stride = IEP_UV_STRIDE(f->fmt.pix.width, f->fmt.pix.height,
 					       ctx->dst_fmt.hw_fmt->uv_factor);
-
-	ctx->fmt_changed = true;
 
 	return 0;
 }
@@ -839,26 +799,19 @@ static const struct video_device iep_video_device = {
 
 static int iep_parse_dt(struct rockchip_iep *iep)
 {
-	int ret = 0;
-
 	iep->axi_clk = devm_clk_get(iep->dev, "axi");
-	if (IS_ERR(iep->axi_clk)) {
-		dev_err(iep->dev, "failed to get aclk clock\n");
+	if (IS_ERR(iep->axi_clk))
 		return PTR_ERR(iep->axi_clk);
-	}
 
 	iep->ahb_clk = devm_clk_get(iep->dev, "ahb");
-	if (IS_ERR(iep->ahb_clk)) {
-		dev_err(iep->dev, "failed to get hclk clock\n");
+	if (IS_ERR(iep->ahb_clk))
 		return PTR_ERR(iep->ahb_clk);
-	}
 
-	ret = clk_set_rate(iep->axi_clk, 300000000);
+	iep->rst = devm_reset_control_array_get_exclusive(iep->dev);
+	if (IS_ERR(iep->rst))
+		return PTR_ERR(iep->rst);
 
-	if (ret)
-		dev_err(iep->dev, "failed to set axi clock rate to 300 MHz\n");
-
-	return ret;
+	return clk_set_rate(iep->axi_clk, 300000000);
 }
 
 /* The IOMMU shares this line. Never mask the entire IRQ or poll here. */
@@ -878,13 +831,64 @@ static irqreturn_t iep_isr(int irq, void *prv)
 	return handled;
 }
 
-static int iep_wait_frame(struct rockchip_iep *iep)
+/*
+ * A timed-out reset is not a DMA fence. Isolate the IEP bus before
+ * resetting its AXI/AHB interfaces. The IOMMU shares the power domain,
+ * so restore its translation tables before submitting another frame.
+ */
+static int iep_reset(struct rockchip_iep *iep)
 {
-	unsigned long done;
+	struct device *dev = iep->dev;
 	u32 status;
 	int ret;
 
-	done = wait_for_completion_timeout(&iep->frame_done,
+	iep_write(iep, IEP_SRST, 2);
+	iep_write(iep, IEP_SRST, 1);
+	ret = readl_poll_timeout(iep->regs + IEP_STATUS, status,
+				 status & IEP_STATUS_RESET_ACK, 10,
+				 IEP_RESET_TIMEOUT_US);
+	iep_write(iep, IEP_SRST, 2);
+	iep_write(iep, IEP_INT, IEP_INT_FRAME_DONE_CLR);
+	if (!ret && !(status & ~IEP_STATUS_RESET_ACK))
+		goto init;
+
+	ret = rockchip_pmu_try_idle_request(dev, true);
+	if (ret) {
+		WRITE_ONCE(iep->offline, true);
+		dev_crit(dev, "DMA not quiesced, retaining buffers: %d\n", ret);
+		return -EBUSY;
+	}
+
+	/* Keep the bus isolated if either reset line cannot be driven. */
+	ret = reset_control_assert(iep->rst);
+	if (ret)
+		goto offline;
+	usleep_range(5, 10);
+	ret = reset_control_deassert(iep->rst);
+	if (ret)
+		goto offline;
+	ret = rockchip_pmu_try_idle_request(dev, false);
+	if (ret)
+		goto offline;
+	ret = rockchip_iommu_enable(dev);
+	if (ret)
+		goto offline;
+init:
+	iep_init(iep);
+	return -ETIMEDOUT;
+offline:
+	dev_err(dev, "cannot restart IEP: %d\n", ret);
+	WRITE_ONCE(iep->offline, true);
+	return -ETIMEDOUT;
+}
+
+static int iep_wait_frame(struct rockchip_iep *iep)
+{
+	unsigned long left;
+	u32 status;
+	int ret;
+
+	left = wait_for_completion_timeout(&iep->frame_done,
 					   msecs_to_jiffies(IEP_FRAME_TIMEOUT_MS));
 	/* Serialize a late interrupt with disarming and the next reinit. */
 	spin_lock_irq(&iep->irq_lock);
@@ -894,24 +898,17 @@ static int iep_wait_frame(struct rockchip_iep *iep)
 	}
 	spin_unlock_irq(&iep->irq_lock);
 
-	ret = readl_poll_timeout(iep->regs + IEP_STATUS, status, !status,
-				 100, IEP_IDLE_TIMEOUT_US);
-	if (done && !ret)
-		return 0;
+	if (left) {
+		ret = readl_poll_timeout(iep->regs + IEP_STATUS, status, !status,
+					 100, jiffies_to_usecs(left));
+		if (!ret)
+			return 0;
+	} else {
+		status = iep_read(iep, IEP_STATUS);
+	}
 
-	dev_err_ratelimited(iep->dev, "frame timeout: irq=%d status=%#x\n",
-			    !!done, status);
-	/* RK3399 vendor soft reset: request, wait for ACK, then clear. */
-	iep_write(iep, IEP_SRST, 2);
-	iep_write(iep, IEP_SRST, 1);
-	ret = readl_poll_timeout(iep->regs + IEP_STATUS, status,
-				 status & BIT(9), 10, 10000);
-	iep_write(iep, IEP_SRST, 2);
-	iep_write(iep, IEP_INT, IEP_INT_FRAME_DONE_CLR);
-	if (ret)
-		dev_err_ratelimited(iep->dev, "IEP reset timeout\n");
-
-	return -ETIMEDOUT;
+	dev_err_ratelimited(iep->dev, "frame timeout: status=%#x\n", status);
+	return status ? iep_reset(iep) : -ETIMEDOUT;
 }
 
 /* v4l2_m2m_cancel_job waits for job_finish. Never take the vfd mutex
@@ -919,26 +916,25 @@ static int iep_wait_frame(struct rockchip_iep *iep)
  */
 static void iep_job_work(struct work_struct *work)
 {
-	struct rockchip_iep *iep = container_of(work, struct rockchip_iep, job_work);
-	struct iep_ctx *ctx = v4l2_m2m_get_curr_priv(iep->m2m_dev);
+	struct iep_ctx *ctx = container_of(work, struct iep_ctx, job_work);
+	struct rockchip_iep *iep = ctx->iep;
 	enum vb2_buffer_state state = VB2_BUF_STATE_DONE;
 	struct vb2_v4l2_buffer *src;
+	int ret = 0;
 
-	if (WARN_ON_ONCE(!ctx))
-		return;
-
-	if (!ctx->prev_src_buf) {
-		iep_init(iep);
-		iep_dein_init(iep);
-	}
-	ctx->fmt_changed = true;
+	if (READ_ONCE(iep->offline))
+		goto error;
+	iep_setup_formats(ctx);
 	do {
 		if (READ_ONCE(ctx->job_abort)) {
 			state = VB2_BUF_STATE_ERROR;
 			break;
 		}
 		iep_start_frame(ctx);
-		if (iep_wait_frame(iep) || READ_ONCE(ctx->job_abort))
+		ret = iep_wait_frame(iep);
+		if (ret == -EBUSY)
+			goto error;
+		if (ret || READ_ONCE(ctx->job_abort))
 			state = VB2_BUF_STATE_ERROR;
 
 		iep_m2m_dst_bufs_done(ctx, state);
@@ -958,7 +954,17 @@ static void iep_job_work(struct work_struct *work)
 		ctx->prev_src_buf = src;
 	}
 	ctx->dst_buffs_done = 0;
-	/* This releases the context to STREAMOFF. No ctx accesses below. */
+	v4l2_m2m_job_finish(iep->m2m_dev, ctx->fh.m2m_ctx);
+	return;
+
+error:
+	vb2_queue_error(v4l2_m2m_get_src_vq(ctx->fh.m2m_ctx));
+	vb2_queue_error(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx));
+	/* No bus fence: the running job must retain its buffers and PM
+	 * reference. Only a system reset can safely release this job.
+	 */
+	if (ret == -EBUSY)
+		return;
 	v4l2_m2m_job_finish(iep->m2m_dev, ctx->fh.m2m_ctx);
 }
 
@@ -1009,7 +1015,6 @@ static int iep_probe(struct platform_device *pdev)
 
 	spin_lock_init(&iep->irq_lock);
 	init_completion(&iep->frame_done);
-	INIT_WORK(&iep->job_work, iep_job_work);
 
 	/* IRQ is shared with IOMMU */
 	ret = devm_request_irq(iep->dev, irq, iep_isr, IRQF_SHARED,
@@ -1078,7 +1083,7 @@ static void iep_remove(struct platform_device *pdev)
 	struct rockchip_iep *iep = platform_get_drvdata(pdev);
 
 	video_unregister_device(&iep->vfd);
-	flush_work(&iep->job_work);
+	v4l2_m2m_suspend(iep->m2m_dev);
 	pm_runtime_dont_use_autosuspend(iep->dev);
 	pm_runtime_disable(iep->dev);
 
@@ -1115,7 +1120,8 @@ static int __maybe_unused iep_runtime_resume(struct device *dev)
 		goto err_disable_axi_clk;
 	}
 
-	return ret;
+	iep_init(iep);
+	return 0;
 
 err_disable_axi_clk:
 	clk_disable_unprepare(iep->axi_clk);
@@ -1153,7 +1159,7 @@ static const struct dev_pm_ops iep_pm_ops = {
 
 static const struct of_device_id rockchip_iep_match[] = {
 	{
-		.compatible = "rockchip,rk3228-iep",
+		.compatible = "rockchip,rk3399-iep",
 	},
 	{},
 };

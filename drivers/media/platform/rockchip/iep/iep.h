@@ -28,8 +28,10 @@
 #define IEP_DEFAULT_WIDTH 320U
 #define IEP_DEFAULT_HEIGHT 240U
 
-#define IEP_IDLE_TIMEOUT_US 250000
-#define IEP_FRAME_TIMEOUT_MS 500
+/* One frame budget, including the final drain (Armbian IEP). */
+#define IEP_FRAME_TIMEOUT_MS 250
+/* RK3399 BSP iep_soft_rst(): 1000 iterations with udelay(1). */
+#define IEP_RESET_TIMEOUT_US 1000
 
 struct iep_fmt {
 	u32 fourcc;
@@ -59,7 +61,6 @@ struct iep_ctx {
 	struct vb2_v4l2_buffer	*dst1_buf;
 
 	u32 dst_sequence;
-	u32 src_sequence;
 
 	/* bff = bottom field first */
 	bool field_order_bff;
@@ -67,7 +68,7 @@ struct iep_ctx {
 
 	unsigned int dst_buffs_done;
 
-	bool fmt_changed;
+	struct work_struct job_work;
 	bool job_abort;
 };
 
@@ -82,12 +83,14 @@ struct rockchip_iep {
 
 	struct clk *axi_clk;
 	struct clk *ahb_clk;
+	struct reset_control *rst;
+	int irq;
+	bool offline;
 
 	/* Shared IRQ: only touch powered registers for an armed frame. */
 	spinlock_t irq_lock;
 	bool armed;
 	struct completion frame_done;
-	struct work_struct job_work;
 
 	/* vfd lock */
 	struct mutex mutex;
@@ -96,25 +99,20 @@ struct rockchip_iep {
 static inline void iep_write(struct rockchip_iep *iep, u32 reg, u32 value)
 {
 	writel(value, iep->regs + reg);
-};
+}
 
 static inline u32 iep_read(struct rockchip_iep *iep, u32 reg)
 {
 	return readl(iep->regs + reg);
-};
+}
 
 static inline void iep_shadow_mod(struct rockchip_iep *iep, u32 reg,
 				  u32 shadow_reg, u32 mask, u32 val)
 {
-	u32 temp = iep_read(iep, shadow_reg) & ~(mask);
+	u32 temp = iep_read(iep, shadow_reg) & ~mask;
 
 	temp |= val & mask;
 	iep_write(iep, reg, temp);
-};
-
-static inline void iep_mod(struct rockchip_iep *iep, u32 reg, u32 mask, u32 val)
-{
-	iep_shadow_mod(iep, reg, reg, mask, val);
-};
+}
 
 #endif
