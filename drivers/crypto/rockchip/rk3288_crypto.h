@@ -221,7 +221,6 @@ struct rk_crypto_info {
 	int				irq;
 	struct mutex			lock;
 	struct hwrng			hwrng;
-	bool			rng_registered;
 	unsigned long nreq;
 	struct crypto_engine *engine;
 	struct completion complete;

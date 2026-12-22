@@ -33,6 +33,9 @@ static struct rockchip_ip rocklist = {
 
 /* Serialize first registration and last removal across both instances. */
 static DEFINE_MUTEX(rk_crypto_devs_lock);
+#ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_TRNG
+static struct rk_crypto_info *rk_trng;
+#endif
 
 void rk_crypto_put(struct rk_crypto_info *rk)
 {
@@ -391,12 +394,13 @@ static int rk_crypto_probe(struct platform_device *pdev)
 			dev_err(dev, "Fail to register crypto algorithms");
 			goto err_register_alg;
 		}
-#ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_TRNG
-		crypto_info->rng_registered = !rk3288_hwrng_register(crypto_info);
-#endif
 
 		register_debugfs(crypto_info);
 	}
+#ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_TRNG
+	if (!rk_trng && !rk3288_hwrng_register(crypto_info))
+		rk_trng = crypto_info;
+#endif
 	mutex_unlock(&rk_crypto_devs_lock);
 
 	return 0;
@@ -422,8 +426,10 @@ static void rk_crypto_remove(struct platform_device *pdev)
 
 	guard(mutex)(&rk_crypto_devs_lock);
 #ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_TRNG
-	if (crypto_tmp->rng_registered)
+	if (crypto_tmp == rk_trng) {
 		rk3288_hwrng_unregister(crypto_tmp);
+		rk_trng = NULL;
+	}
 #endif
 	spin_lock_bh(&rocklist.lock);
 	list_del(&crypto_tmp->list);
