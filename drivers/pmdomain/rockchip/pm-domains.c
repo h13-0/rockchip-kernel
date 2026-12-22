@@ -725,7 +725,7 @@ static int rockchip_pmu_wait_fw_shift_ready(struct rockchip_pm_domain *pd)
 	return ret;
 }
 
-static int rockchip_pmu_set_idle_request(struct rockchip_pm_domain *pd,
+static int rockchip_pmu_try_set_idle_request(struct rockchip_pm_domain *pd,
 					 bool idle)
 {
 	const struct rockchip_domain_info *pd_info = pd->info;
@@ -760,7 +760,7 @@ static int rockchip_pmu_set_idle_request(struct rockchip_pm_domain *pd,
 		dev_err(pmu->dev,
 			"failed to get ack on domain '%s', target_idle = %d, target_ack = %d, val=0x%x\n",
 			genpd->name, idle, target_ack, val);
-		goto error;
+		return ret;
 	}
 
 	ret = readx_poll_timeout_atomic(rockchip_pmu_domain_is_idle, pd,
@@ -769,16 +769,21 @@ static int rockchip_pmu_set_idle_request(struct rockchip_pm_domain *pd,
 		dev_err(pmu->dev,
 			"failed to set idle on domain '%s',  target_idle = %d, val=%d\n",
 			genpd->name, idle, is_idle);
-		goto error;
+		return ret;
 	}
 
 	return 0;
-error:
-	panic("panic_on_set_idle set ...\n");
+}
+
+/* Preserve the BSP policy for power transitions and legacy callers. */
+static int rockchip_pmu_check_idle(int ret)
+{
+	if (ret == -ETIMEDOUT)
+		panic("panic_on_set_idle set ...\n");
 	return ret;
 }
 
-int rockchip_pmu_idle_request(struct device *dev, bool idle)
+int rockchip_pmu_try_idle_request(struct device *dev, bool idle)
 {
 	struct generic_pm_domain *genpd;
 	struct rockchip_pm_domain *pd;
@@ -794,10 +799,16 @@ int rockchip_pmu_idle_request(struct device *dev, bool idle)
 	pd = to_rockchip_pd(genpd);
 
 	rockchip_pmu_lock(pd);
-	ret = rockchip_pmu_set_idle_request(pd, idle);
+	ret = rockchip_pmu_try_set_idle_request(pd, idle);
 	rockchip_pmu_unlock(pd);
 
 	return ret;
+}
+EXPORT_SYMBOL_GPL(rockchip_pmu_try_idle_request);
+
+int rockchip_pmu_idle_request(struct device *dev, bool idle)
+{
+	return rockchip_pmu_check_idle(rockchip_pmu_try_idle_request(dev, idle));
 }
 EXPORT_SYMBOL(rockchip_pmu_idle_request);
 
@@ -1259,7 +1270,7 @@ static int rockchip_pd_power(struct rockchip_pm_domain *pd, bool power_on)
 			pd->is_qos_saved = true;
 
 			/* if powering down, idle request to NIU first */
-			rockchip_pmu_set_idle_request(pd, true);
+			rockchip_pmu_check_idle(rockchip_pmu_try_set_idle_request(pd, true));
 			rockchip_pmu_mem_shut_down(pd, true);
 		}
 
@@ -1268,7 +1279,7 @@ static int rockchip_pd_power(struct rockchip_pm_domain *pd, bool power_on)
 		if (power_on) {
 			rockchip_pmu_mem_shut_down(pd, false);
 			/* if powering up, leave idle mode */
-			rockchip_pmu_set_idle_request(pd, false);
+			rockchip_pmu_check_idle(rockchip_pmu_try_set_idle_request(pd, false));
 
 			if (pd->info->delay_us)
 				udelay(pd->info->delay_us);
