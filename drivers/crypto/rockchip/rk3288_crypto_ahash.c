@@ -271,7 +271,7 @@ static int rk_hash_run(struct crypto_engine *engine, void *breq)
 
 	err = pm_runtime_resume_and_get(rkc->dev);
 	if (err)
-		return err;
+		goto complete;
 
 	mutex_lock(&rkc->lock);
 	err = rk_hash_prepare(engine, breq);
@@ -326,10 +326,11 @@ unmap:
 unlock:
 	mutex_unlock(&rkc->lock);
 	pm_runtime_put_autosuspend(rkc->dev);
-
+complete:
 	local_bh_disable();
 	crypto_finalize_hash_request(engine, breq, err);
 	local_bh_enable();
+	rk_crypto_put(rkc);
 
 	return 0;
 }

@@ -34,22 +34,38 @@ static struct rockchip_ip rocklist = {
 /* Serialize first registration and last removal across both instances. */
 static DEFINE_MUTEX(rk_crypto_devs_lock);
 
+void rk_crypto_put(struct rk_crypto_info *rk)
+{
+	if (refcount_dec_and_test(&rk->users))
+		complete(&rk->drained);
+}
+
 int rk_crypto_enqueue(struct crypto_async_request *req, struct rk_crypto_info **dev)
 {
 	struct rk_crypto_info *rk;
+	int ret;
 
-	/* Removal must not start draining the engine until enqueue returns. */
-	guard(spinlock_bh)(&rocklist.lock);
-	rk = list_first_entry_or_null(&rocklist.dev_list, struct rk_crypto_info, list);
-	if (!rk)
-		return -ENODEV;
+	scoped_guard(spinlock_bh, &rocklist.lock) {
+		rk = list_first_entry_or_null(&rocklist.dev_list,
+					      struct rk_crypto_info, list);
+		if (!rk)
+			return -ENODEV;
+		list_rotate_left(&rocklist.dev_list);
+		refcount_inc(&rk->users);
+	}
 
-	list_rotate_left(&rocklist.dev_list);
 	*dev = rk;
 	if (crypto_tfm_alg_type(req->tfm) == CRYPTO_ALG_TYPE_AHASH)
-		return crypto_transfer_hash_request_to_engine(rk->engine, ahash_request_cast(req));
+		ret = crypto_transfer_hash_request_to_engine(rk->engine, ahash_request_cast(req));
+	else
+		ret = crypto_transfer_skcipher_request_to_engine(rk->engine,
+							 skcipher_request_cast(req));
 
-	return crypto_transfer_skcipher_request_to_engine(rk->engine, skcipher_request_cast(req));
+	/* A backlogged request also owns its reference. */
+	if (ret != -EINPROGRESS && ret != -EBUSY)
+		rk_crypto_put(rk);
+
+	return ret;
 }
 
 /*
@@ -280,6 +296,15 @@ static const struct of_device_id crypto_of_id_table[] = {
 };
 MODULE_DEVICE_TABLE(of, crypto_of_id_table);
 
+/* Drop the list reference after unlink. Engine stop has a finite timeout. */
+static void rk_crypto_drain(struct rk_crypto_info *rk)
+{
+	rk_crypto_put(rk);
+	wait_for_completion(&rk->drained);
+	crypto_engine_exit(rk->engine);
+	rk_crypto_pm_exit(rk);
+}
+
 static int rk_crypto_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
@@ -351,6 +376,8 @@ static int rk_crypto_probe(struct platform_device *pdev)
 	if (err)
 		goto err_pm;
 
+	refcount_set(&crypto_info->users, 1);
+	init_completion(&crypto_info->drained);
 	mutex_lock(&rk_crypto_devs_lock);
 	spin_lock_bh(&rocklist.lock);
 	first = list_first_entry_or_null(&rocklist.dev_list,
@@ -379,8 +406,7 @@ err_register_alg:
 	list_del(&crypto_info->list);
 	spin_unlock_bh(&rocklist.lock);
 	mutex_unlock(&rk_crypto_devs_lock);
-	crypto_engine_exit(crypto_info->engine);
-	rk_crypto_pm_exit(crypto_info);
+	rk_crypto_drain(crypto_info);
 	goto err_crypto;
 err_pm:
 	crypto_engine_exit(crypto_info->engine);
@@ -411,8 +437,7 @@ static void rk_crypto_remove(struct platform_device *pdev)
 #endif
 		rk_crypto_unregister(ARRAY_SIZE(rk_cipher_algs));
 	}
-	crypto_engine_exit(crypto_tmp->engine);
-	rk_crypto_pm_exit(crypto_tmp);
+	rk_crypto_drain(crypto_tmp);
 }
 
 static struct platform_driver crypto_driver = {

@@ -310,7 +310,7 @@ static int rk_cipher_run(struct crypto_engine *engine, void *async_req)
 
 	err = pm_runtime_resume_and_get(rkc->dev);
 	if (err)
-		return err;
+		goto complete;
 
 	algt->stat_req++;
 	rkc->nreq++;
@@ -393,10 +393,11 @@ static int rk_cipher_run(struct crypto_engine *engine, void *async_req)
 
 	memzero_explicit(rctx->backup_iv, sizeof(rctx->backup_iv));
 	pm_runtime_put_autosuspend(rkc->dev);
-
+complete:
 	local_bh_disable();
 	crypto_finalize_skcipher_request(engine, areq, err);
 	local_bh_enable();
+	rk_crypto_put(rkc);
 	return 0;
 }
 
