@@ -463,3 +463,8 @@
 &dfi {
 	status = "okay";
 };
+
+/* Board aliases reserve mmc0 for the socket and mmc1 for eMMC. */
+&diy_led {
+	linux,default-trigger = "mmc1";
+};
