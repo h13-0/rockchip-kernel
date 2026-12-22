@@ -262,7 +262,7 @@ static int rk_hash_run(struct crypto_engine *engine, void *breq)
 	struct rk_ahash_rctx *rctx = ahash_request_ctx(areq);
 	struct ahash_alg *alg = crypto_ahash_alg(tfm);
 	struct rk_crypto_tmp *algt = container_of(alg, struct rk_crypto_tmp, alg.hash.base);
-	struct scatterlist *sg = areq->src;
+	struct scatterlist *sg;
 	struct rk_crypto_info *rkc = rctx->dev;
 	int err;
 	int i;
@@ -275,7 +275,7 @@ static int rk_hash_run(struct crypto_engine *engine, void *breq)
 	mutex_lock(&rkc->lock);
 	err = rk_hash_prepare(engine, breq);
 	if (err)
-		goto theend;
+		goto unlock;
 
 	rctx->mode = 0;
 
@@ -293,48 +293,38 @@ static int rk_hash_run(struct crypto_engine *engine, void *breq)
 		rctx->mode = RK_CRYPTO_HASH_MD5;
 		break;
 	default:
-		err =  -EINVAL;
-		goto theend;
+		err = -EINVAL;
+		goto unmap;
 	}
 
 	rk_ahash_reg_init(areq, rkc);
 
-	while (sg) {
+	for_each_sg(areq->src, sg, rctx->nrsg, i) {
 		reinit_completion(&rkc->complete);
-		rkc->status = 0;
 		crypto_ahash_dma_start(rkc, sg);
-		wait_for_completion_interruptible_timeout(&rkc->complete,
-							  msecs_to_jiffies(2000));
-		if (!rkc->status) {
-			dev_err(rkc->dev, "DMA timeout\n");
-			err = -EFAULT;
-			goto theend;
-		}
-		sg = sg_next(sg);
+		err = rk_crypto_wait_dma(rkc);
+		if (err)
+			goto unmap;
 	}
 
-	/*
-	 * it will take some time to process date after last dma
-	 * transmission.
-	 *
-	 * waiting time is relative with the last date len,
-	 * so cannot set a fixed time here.
-	 * 10us makes system not call here frequently wasting
-	 * efficiency, and make it response quickly when dma
-	 * complete.
-	 */
-	readl_poll_timeout(rkc->reg + RK_CRYPTO_HASH_STS, v, v == 0, 10, 1000);
+	/* DMA completion precedes the final digest. */
+	err = readl_poll_timeout(rkc->reg + RK_CRYPTO_HASH_STS, v,
+				 v & RK_CRYPTO_HASH_DONE, 10, 1000);
+	if (err) {
+		rk_crypto_reset(rkc);
+		goto unmap;
+	}
 
 	for (i = 0; i < crypto_ahash_digestsize(tfm) / 4; i++) {
 		v = readl(rkc->reg + RK_CRYPTO_HASH_DOUT_0 + i * 4);
 		put_unaligned_le32(v, areq->result + i * 4);
 	}
 
-theend:
+unmap:
+	rk_hash_unprepare(engine, breq);
+unlock:
 	mutex_unlock(&rkc->lock);
 	pm_runtime_put_autosuspend(rkc->dev);
-
-	rk_hash_unprepare(engine, breq);
 
 	local_bh_disable();
 	crypto_finalize_hash_request(engine, breq, err);
@@ -347,14 +337,12 @@ static int rk_hash_init_tfm(struct crypto_ahash *tfm)
 {
 	struct rk_ahash_ctx *tctx = crypto_ahash_ctx(tfm);
 	const char *alg_name = crypto_ahash_alg_name(tfm);
-	struct ahash_alg *alg = crypto_ahash_alg(tfm);
-	struct rk_crypto_tmp *algt = container_of(alg, struct rk_crypto_tmp, alg.hash.base);
 
 	/* for fallback */
 	tctx->fallback_tfm = crypto_alloc_ahash(alg_name, 0,
 						CRYPTO_ALG_NEED_FALLBACK);
 	if (IS_ERR(tctx->fallback_tfm)) {
-		dev_err(algt->dev->dev, "Could not load fallback driver.\n");
+		pr_err("rk3399-crypto: no fallback for %s: %pe\n", alg_name, tctx->fallback_tfm);
 		return PTR_ERR(tctx->fallback_tfm);
 	}
 
