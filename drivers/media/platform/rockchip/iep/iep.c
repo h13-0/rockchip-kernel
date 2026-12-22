@@ -1122,9 +1122,31 @@ err_disable_axi_clk:
 	return ret;
 }
 
+static int __maybe_unused iep_suspend(struct device *dev)
+{
+	struct rockchip_iep *iep = dev_get_drvdata(dev);
+	int ret;
+
+	v4l2_m2m_suspend(iep->m2m_dev);
+	ret = pm_runtime_force_suspend(dev);
+	if (ret)
+		v4l2_m2m_resume(iep->m2m_dev);
+	return ret;
+}
+
+static int __maybe_unused iep_resume(struct device *dev)
+{
+	struct rockchip_iep *iep = dev_get_drvdata(dev);
+	int ret;
+
+	ret = pm_runtime_force_resume(dev);
+	if (!ret)
+		v4l2_m2m_resume(iep->m2m_dev);
+	return ret;
+}
+
 static const struct dev_pm_ops iep_pm_ops = {
-	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
-				pm_runtime_force_resume)
+	SET_SYSTEM_SLEEP_PM_OPS(iep_suspend, iep_resume)
 	SET_RUNTIME_PM_OPS(iep_runtime_suspend,
 			   iep_runtime_resume, NULL)
 };
