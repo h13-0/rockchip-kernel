@@ -296,3 +296,13 @@
 		opp-microvolt = <875000 875000 1150000>;
 	};
 };
+
+/* The downstream HDMI bridge requires the boot-logo route even when unused. */
+&display_subsystem {
+	route {
+		route-hdmi {
+			status = "disabled";
+			connect = <&vopb_out_hdmi>;
+		};
+	};
+};
