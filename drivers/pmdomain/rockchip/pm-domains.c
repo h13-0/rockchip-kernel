@@ -146,7 +146,6 @@ struct rockchip_pm_domain {
 	struct clk_bulk_data *clks;
 	bool is_always_on;
 	bool is_ignore_pwr;
-	bool dma_unfenced;
 	bool is_qos_saved;
 	bool is_qos_need_init;
 	bool is_shaping_need_init;
@@ -726,7 +725,7 @@ static int rockchip_pmu_wait_fw_shift_ready(struct rockchip_pm_domain *pd)
 	return ret;
 }
 
-static int rockchip_pmu_try_set_idle_request(struct rockchip_pm_domain *pd,
+static int rockchip_pmu_set_idle_request(struct rockchip_pm_domain *pd,
 					 bool idle)
 {
 	const struct rockchip_domain_info *pd_info = pd->info;
@@ -761,7 +760,7 @@ static int rockchip_pmu_try_set_idle_request(struct rockchip_pm_domain *pd,
 		dev_err(pmu->dev,
 			"failed to get ack on domain '%s', target_idle = %d, target_ack = %d, val=0x%x\n",
 			genpd->name, idle, target_ack, val);
-		return ret;
+		goto error;
 	}
 
 	ret = readx_poll_timeout_atomic(rockchip_pmu_domain_is_idle, pd,
@@ -770,21 +769,16 @@ static int rockchip_pmu_try_set_idle_request(struct rockchip_pm_domain *pd,
 		dev_err(pmu->dev,
 			"failed to set idle on domain '%s',  target_idle = %d, val=%d\n",
 			genpd->name, idle, is_idle);
-		return ret;
+		goto error;
 	}
 
 	return 0;
-}
-
-/* Preserve the BSP policy for power transitions and legacy callers. */
-static int rockchip_pmu_check_idle(int ret)
-{
-	if (ret == -ETIMEDOUT)
-		panic("panic_on_set_idle set ...\n");
+error:
+	panic("panic_on_set_idle set ...\n");
 	return ret;
 }
 
-int rockchip_pmu_try_idle_request(struct device *dev, bool idle)
+int rockchip_pmu_idle_request(struct device *dev, bool idle)
 {
 	struct generic_pm_domain *genpd;
 	struct rockchip_pm_domain *pd;
@@ -800,34 +794,10 @@ int rockchip_pmu_try_idle_request(struct device *dev, bool idle)
 	pd = to_rockchip_pd(genpd);
 
 	rockchip_pmu_lock(pd);
-	ret = rockchip_pmu_try_set_idle_request(pd, idle);
+	ret = rockchip_pmu_set_idle_request(pd, idle);
 	rockchip_pmu_unlock(pd);
 
 	return ret;
-}
-EXPORT_SYMBOL_GPL(rockchip_pmu_try_idle_request);
-
-/*
- * A runtime PM reference stops protecting the domain once the platform
- * core detaches the device. Keep the veto on the domain until reboot.
- */
-void rockchip_pmu_mark_dma_unfenced(struct device *dev)
-{
-	struct rockchip_pm_domain *pd;
-
-	if (!dev->pm_domain)
-		return;
-
-	pd = to_rockchip_pd(pd_to_genpd(dev->pm_domain));
-	rockchip_pmu_lock(pd);
-	WRITE_ONCE(pd->dma_unfenced, true);
-	rockchip_pmu_unlock(pd);
-}
-EXPORT_SYMBOL_GPL(rockchip_pmu_mark_dma_unfenced);
-
-int rockchip_pmu_idle_request(struct device *dev, bool idle)
-{
-	return rockchip_pmu_check_idle(rockchip_pmu_try_idle_request(dev, idle));
 }
 EXPORT_SYMBOL(rockchip_pmu_idle_request);
 
@@ -1256,11 +1226,6 @@ static int rockchip_pd_power(struct rockchip_pm_domain *pd, bool power_on)
 
 	rockchip_pmu_lock(pd);
 
-	if (!power_on && pd->dma_unfenced) {
-		rockchip_pmu_unlock(pd);
-		return -EBUSY;
-	}
-
 	if (rockchip_pmu_domain_is_on(pd) != power_on) {
 		if (IS_ERR_OR_NULL(pd->supply) &&
 		    PTR_ERR(pd->supply) != -ENODEV)
@@ -1294,7 +1259,7 @@ static int rockchip_pd_power(struct rockchip_pm_domain *pd, bool power_on)
 			pd->is_qos_saved = true;
 
 			/* if powering down, idle request to NIU first */
-			rockchip_pmu_check_idle(rockchip_pmu_try_set_idle_request(pd, true));
+			rockchip_pmu_set_idle_request(pd, true);
 			rockchip_pmu_mem_shut_down(pd, true);
 		}
 
@@ -1303,7 +1268,7 @@ static int rockchip_pd_power(struct rockchip_pm_domain *pd, bool power_on)
 		if (power_on) {
 			rockchip_pmu_mem_shut_down(pd, false);
 			/* if powering up, leave idle mode */
-			rockchip_pmu_check_idle(rockchip_pmu_try_set_idle_request(pd, false));
+			rockchip_pmu_set_idle_request(pd, false);
 
 			if (pd->info->delay_us)
 				udelay(pd->info->delay_us);
@@ -1348,19 +1313,6 @@ static int rockchip_pd_power_off(struct generic_pm_domain *domain)
 
 	return rockchip_pd_power(pd, false);
 }
-
-bool rockchip_pmu_dma_unfenced(struct device *dev)
-{
-	struct generic_pm_domain *genpd;
-
-	if (!dev->pm_domain)
-		return false;
-
-	genpd = pd_to_genpd(dev->pm_domain);
-	return genpd->power_off == rockchip_pd_power_off &&
-	       READ_ONCE(to_rockchip_pd(genpd)->dma_unfenced);
-}
-EXPORT_SYMBOL_GPL(rockchip_pmu_dma_unfenced);
 
 int rockchip_pmu_pd_on(struct device *dev)
 {

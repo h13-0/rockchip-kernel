@@ -26,7 +26,6 @@
 #include <linux/pm_runtime.h>
 #include <linux/slab.h>
 #include <linux/spinlock.h>
-#include <soc/rockchip/pm_domains.h>
 #include <soc/rockchip/rockchip_iommu.h>
 
 #include "dma-iommu.h"
@@ -1797,10 +1796,6 @@ static int __maybe_unused rk_iommu_suspend(struct device *dev)
 		return 0;
 
 	rk_domain = to_rk_domain(iommu->domain);
-	/* Keep translations live even after the DMA master has unbound. */
-	if (rockchip_pmu_dma_unfenced(dev))
-		return -EBUSY;
-
 	if (rk_domain->opt_ops && rk_domain->opt_ops->suspend)
 		return rk_domain->opt_ops->suspend(dev);
 
