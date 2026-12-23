@@ -820,7 +820,7 @@ void rockchip_pmu_mark_dma_unfenced(struct device *dev)
 
 	pd = to_rockchip_pd(pd_to_genpd(dev->pm_domain));
 	rockchip_pmu_lock(pd);
-	pd->dma_unfenced = true;
+	WRITE_ONCE(pd->dma_unfenced, true);
 	rockchip_pmu_unlock(pd);
 }
 EXPORT_SYMBOL_GPL(rockchip_pmu_mark_dma_unfenced);
@@ -1348,6 +1348,19 @@ static int rockchip_pd_power_off(struct generic_pm_domain *domain)
 
 	return rockchip_pd_power(pd, false);
 }
+
+bool rockchip_pmu_dma_unfenced(struct device *dev)
+{
+	struct generic_pm_domain *genpd;
+
+	if (!dev->pm_domain)
+		return false;
+
+	genpd = pd_to_genpd(dev->pm_domain);
+	return genpd->power_off == rockchip_pd_power_off &&
+	       READ_ONCE(to_rockchip_pd(genpd)->dma_unfenced);
+}
+EXPORT_SYMBOL_GPL(rockchip_pmu_dma_unfenced);
 
 int rockchip_pmu_pd_on(struct device *dev)
 {
