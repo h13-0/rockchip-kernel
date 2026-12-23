@@ -306,6 +306,11 @@ static int iep_start_streaming(struct vb2_queue *vq, unsigned int count)
 	struct device *dev = ctx->iep->dev;
 	int ret;
 
+	if (READ_ONCE(ctx->iep->offline)) {
+		ret = -ENODEV;
+		goto err_runtime_get;
+	}
+
 	if (V4L2_TYPE_IS_OUTPUT(vq->type)) {
 		ret = pm_runtime_resume_and_get(dev);
 		if (ret < 0) {
@@ -782,6 +787,21 @@ static irqreturn_t iep_isr(int irq, void *prv)
 	return handled;
 }
 
+/* An idle file handle may never submit enough buffers to run another job. */
+static void iep_mark_offline(struct rockchip_iep *iep)
+{
+	struct v4l2_fh *fh;
+	unsigned long flags;
+
+	WRITE_ONCE(iep->offline, true);
+	spin_lock_irqsave(&iep->vfd.fh_lock, flags);
+	list_for_each_entry(fh, &iep->vfd.fh_list, list) {
+		vb2_queue_error(v4l2_m2m_get_src_vq(fh->m2m_ctx));
+		vb2_queue_error(v4l2_m2m_get_dst_vq(fh->m2m_ctx));
+	}
+	spin_unlock_irqrestore(&iep->vfd.fh_lock, flags);
+}
+
 /*
  * A timed-out reset is not a DMA fence. Isolate the IEP bus before
  * resetting its AXI/AHB interfaces. The IOMMU shares the power domain,
@@ -805,8 +825,8 @@ static int iep_reset(struct rockchip_iep *iep)
 
 	ret = rockchip_pmu_try_idle_request(dev, true);
 	if (ret) {
-		WRITE_ONCE(iep->offline, true);
 		rockchip_pmu_mark_dma_unfenced(dev);
+		iep_mark_offline(iep);
 		dev_crit(dev, "DMA not quiesced, retaining buffers: %d\n", ret);
 		return -EBUSY;
 	}
@@ -830,7 +850,7 @@ init:
 	return -ETIMEDOUT;
 offline:
 	dev_err(dev, "cannot restart IEP: %d\n", ret);
-	WRITE_ONCE(iep->offline, true);
+	iep_mark_offline(iep);
 	return -ETIMEDOUT;
 }
 
@@ -880,7 +900,7 @@ static void iep_job_work(struct work_struct *work)
 	if (READ_ONCE(ctx->job_abort))
 		goto finish;
 	if (READ_ONCE(iep->offline))
-		goto error;
+		goto finish;
 
 	/*
 	 * I4O2 straddles a frame boundary and needs a final drain. M2M has
@@ -897,8 +917,12 @@ static void iep_job_work(struct work_struct *work)
 		dst = v4l2_m2m_next_dst_buf(m2m);
 		iep_start_field(ctx, src, dst, bottom);
 		ret = iep_wait_frame(iep);
-		if (ret == -EBUSY)
-			goto error;
+		if (ret == -EBUSY) {
+			/* Keep both queues and their PM reference until reboot. */
+			WRITE_ONCE(iep->stuck, ctx);
+			v4l2_device_get(&iep->v4l2_dev);
+			goto finish;
+		}
 
 		if (READ_ONCE(ctx->job_abort))
 			ret = -ECANCELED;
@@ -910,20 +934,6 @@ static void iep_job_work(struct work_struct *work)
 	}
 	v4l2_m2m_buf_done(v4l2_m2m_src_buf_remove(m2m),
 			  ret ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
-	goto finish;
-
-error:
-	vb2_queue_error(v4l2_m2m_get_src_vq(ctx->fh.m2m_ctx));
-	vb2_queue_error(v4l2_m2m_get_dst_vq(ctx->fh.m2m_ctx));
-	/*
-	 * Without a DMA fence, keep this pair of queues and its runtime
-	 * PM reference until reboot. Retire the scheduler job regardless:
-	 * other file handles must still be able to close.
-	 */
-	if (ret == -EBUSY) {
-		WRITE_ONCE(iep->stuck, ctx);
-		v4l2_device_get(&iep->v4l2_dev);
-	}
 finish:
 	v4l2_m2m_job_finish(iep->m2m_dev, m2m);
 }
