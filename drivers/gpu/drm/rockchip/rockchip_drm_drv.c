@@ -3382,6 +3382,7 @@ static struct platform_driver rockchip_drm_platform_driver = {
 	.remove_new = rockchip_drm_platform_remove,
 	.shutdown = rockchip_drm_platform_shutdown,
 	.driver = {
+		.suppress_bind_attrs = true,
 		.name = "rockchip-drm",
 		.of_match_table = rockchip_drm_dt_ids,
 		.pm = &rockchip_drm_pm_ops,
@@ -3390,8 +3391,10 @@ static struct platform_driver rockchip_drm_platform_driver = {
 
 #define ADD_ROCKCHIP_SUB_DRIVER(drv, cond) { \
 	if (IS_ENABLED(cond) && \
-	    !WARN_ON(num_rockchip_sub_drivers >= MAX_ROCKCHIP_SUB_DRIVERS)) \
+	    !WARN_ON(num_rockchip_sub_drivers >= MAX_ROCKCHIP_SUB_DRIVERS)) { \
+		(drv).driver.suppress_bind_attrs = true; \
 		rockchip_sub_drivers[num_rockchip_sub_drivers++] = &drv; \
+	} \
 }
 
 static int __init rockchip_drm_init(void)

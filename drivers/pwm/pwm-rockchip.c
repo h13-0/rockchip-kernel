@@ -352,7 +352,6 @@ struct rockchip_pwm_chip {
 	bool center_aligned;
 	bool oneshot_valid;
 	bool oneshot_en;
-	bool boot_enabled;
 	bool capture_en;
 	bool wave_en;
 	bool global_ctrl_grant;
@@ -942,13 +941,8 @@ static void rockchip_pwm_config(struct pwm_chip *chip, struct pwm_device *pwm,
 static int rockchip_pwm_enable(struct pwm_chip *chip, struct pwm_device *pwm, bool enable)
 {
 	struct rockchip_pwm_chip *pc = to_rockchip_pwm_chip(chip);
-	int ret;
 
-	ret = pc->data->funcs->enable(chip, pwm, enable);
-	if (!ret && !enable)
-		pc->boot_enabled = false;
-
-	return ret;
+	return pc->data->funcs->enable(chip, pwm, enable);
 }
 
 static int rockchip_pwm_apply(struct pwm_chip *chip, struct pwm_device *pwm,
@@ -2580,7 +2574,6 @@ static int rockchip_pwm_register(struct platform_device *pdev, struct pwm_chip *
 	else
 		ctrl = readl_relaxed(pc->base + pc->data->regs->ctrl);
 	*enabled = (ctrl & enable_conf) == enable_conf;
-	pc->boot_enabled = *enabled;
 
 	pc->center_aligned =
 		device_property_read_bool(&pdev->dev, "center-aligned");
@@ -2730,9 +2723,6 @@ static void rockchip_pwm_remove(struct platform_device *pdev)
 			state.enabled = false;
 			pwm_apply_atomic(&chip->pwms[0], &state);
 		}
-	} else if (pc->boot_enabled) {
-		/* Unrequested channels never populate the PWM core's state. */
-		clk_disable(pc->clk);
 	}
 
 	if (pc->oneshot_en)
@@ -2742,6 +2732,7 @@ static void rockchip_pwm_remove(struct platform_device *pdev)
 static struct platform_driver rockchip_pwm_driver = {
 	.driver = {
 		.name = "rockchip-pwm",
+		.suppress_bind_attrs = true,
 		.of_match_table = rockchip_pwm_dt_ids,
 	},
 	.probe = rockchip_pwm_probe,
