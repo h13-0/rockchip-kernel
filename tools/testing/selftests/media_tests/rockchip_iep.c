@@ -119,7 +119,7 @@ int main(int argc, char **argv)
 		if (!strcmp(argv[2], "release")) {
 			usleep(500);
 			finish();
-			puts("early release PASS");
+			puts("release returned normally");
 			return 0;
 		}
 		if (!strcmp(argv[2], "capture")) {
@@ -131,7 +131,7 @@ int main(int argc, char **argv)
 			check(!ioctl(fd, VIDIOC_STREAMOFF, &in));
 		}
 		finish();
-		puts("early streamoff PASS");
+		printf("%s STREAMOFF returned normally\n", argv[2]);
 		return 0;
 	}
 	int bad = 0;
