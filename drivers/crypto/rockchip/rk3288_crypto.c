@@ -31,7 +31,8 @@ static struct rockchip_ip rocklist = {
 	.lock = __SPIN_LOCK_UNLOCKED(rocklist.lock),
 };
 
-/* Serialize first registration and last removal across both instances. */
+/* Algorithms outlive individual engines, including the last one. */
+static unsigned int rk_registered;
 static DEFINE_MUTEX(rk_crypto_devs_lock);
 #ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_TRNG
 static struct rk_crypto_info *rk_trng;
@@ -233,7 +234,7 @@ static int rk_crypto_debugfs_show(struct seq_file *seq, void *v)
 
 DEFINE_SHOW_ATTRIBUTE(rk_crypto_debugfs);
 
-static void register_debugfs(struct rk_crypto_info *crypto_info)
+static void register_debugfs(void)
 {
 	struct dentry *dbgfs_dir __maybe_unused;
 	struct dentry *dbgfs_stats __maybe_unused;
@@ -243,16 +244,16 @@ static void register_debugfs(struct rk_crypto_info *crypto_info)
 	dbgfs_stats = debugfs_create_file("stats", 0444, dbgfs_dir, &rocklist,
 					  &rk_crypto_debugfs_fops);
 
-#ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_DEBUG
 	rocklist.dbgfs_dir = dbgfs_dir;
 	rocklist.dbgfs_stats = dbgfs_stats;
-#endif
 }
 
-static void rk_crypto_unregister(unsigned int count)
+static void __exit rk_crypto_driver_unregister(struct platform_driver *drv)
 {
-	while (count) {
-		struct rk_crypto_tmp *alg = rk_cipher_algs[--count];
+	platform_driver_unregister(drv);
+	debugfs_remove_recursive(rocklist.dbgfs_dir);
+	while (rk_registered) {
+		struct rk_crypto_tmp *alg = rk_cipher_algs[--rk_registered];
 
 		if (alg->type == CRYPTO_ALG_TYPE_SKCIPHER)
 			crypto_engine_unregister_skcipher(&alg->alg.skcipher);
@@ -266,7 +267,8 @@ static int rk_crypto_register(struct rk_crypto_info *crypto_info)
 	unsigned int i;
 	int err = 0;
 
-	for (i = 0; i < ARRAY_SIZE(rk_cipher_algs); i++) {
+	/* A published algorithm can have users even if a later one fails. */
+	for (i = rk_registered; i < ARRAY_SIZE(rk_cipher_algs); i++) {
 		switch (rk_cipher_algs[i]->type) {
 		case CRYPTO_ALG_TYPE_SKCIPHER:
 			dev_info(crypto_info->dev, "Register %s as %s\n",
@@ -284,13 +286,10 @@ static int rk_crypto_register(struct rk_crypto_info *crypto_info)
 			err = -EINVAL;
 		}
 		if (err)
-			goto err_cipher_algs;
+			return err;
+		rk_registered++;
 	}
 	return 0;
-
-err_cipher_algs:
-	rk_crypto_unregister(i);
-	return err;
 }
 
 static const struct of_device_id crypto_of_id_table[] = {
@@ -311,7 +310,7 @@ static void rk_crypto_drain(struct rk_crypto_info *rk)
 static int rk_crypto_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
-	struct rk_crypto_info *crypto_info, *first;
+	struct rk_crypto_info *crypto_info;
 	int err = 0;
 
 	crypto_info = devm_kzalloc(&pdev->dev,
@@ -383,19 +382,17 @@ static int rk_crypto_probe(struct platform_device *pdev)
 	init_completion(&crypto_info->drained);
 	mutex_lock(&rk_crypto_devs_lock);
 	spin_lock_bh(&rocklist.lock);
-	first = list_first_entry_or_null(&rocklist.dev_list,
-					 struct rk_crypto_info, list);
 	list_add_tail(&crypto_info->list, &rocklist.dev_list);
 	spin_unlock_bh(&rocklist.lock);
 
-	if (!first) {
+	if (rk_registered < ARRAY_SIZE(rk_cipher_algs)) {
 		err = rk_crypto_register(crypto_info);
 		if (err) {
 			dev_err(dev, "Fail to register crypto algorithms");
 			goto err_register_alg;
 		}
 
-		register_debugfs(crypto_info);
+		register_debugfs();
 	}
 #ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_TRNG
 	if (!rk_trng && !rk3288_hwrng_register(crypto_info))
@@ -422,7 +419,6 @@ err_crypto:
 static void rk_crypto_remove(struct platform_device *pdev)
 {
 	struct rk_crypto_info *crypto_tmp = platform_get_drvdata(pdev);
-	struct rk_crypto_info *first;
 
 	guard(mutex)(&rk_crypto_devs_lock);
 #ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_TRNG
@@ -433,16 +429,7 @@ static void rk_crypto_remove(struct platform_device *pdev)
 #endif
 	spin_lock_bh(&rocklist.lock);
 	list_del(&crypto_tmp->list);
-	first = list_first_entry_or_null(&rocklist.dev_list,
-					 struct rk_crypto_info, list);
 	spin_unlock_bh(&rocklist.lock);
-
-	if (!first) {
-#ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_DEBUG
-		debugfs_remove_recursive(rocklist.dbgfs_dir);
-#endif
-		rk_crypto_unregister(ARRAY_SIZE(rk_cipher_algs));
-	}
 	rk_crypto_drain(crypto_tmp);
 }
 
@@ -456,7 +443,7 @@ static struct platform_driver crypto_driver = {
 	},
 };
 
-module_platform_driver(crypto_driver);
+module_driver(crypto_driver, platform_driver_register, rk_crypto_driver_unregister);
 
 MODULE_AUTHOR("Zain Wang <zain.wang@rock-chips.com>");
 MODULE_DESCRIPTION("Support for Rockchip's cryptographic engine");

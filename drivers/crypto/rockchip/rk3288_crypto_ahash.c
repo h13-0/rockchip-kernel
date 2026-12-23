@@ -57,8 +57,8 @@ static int rk_ahash_digest_fb(struct ahash_request *areq)
 	algt->stat_fb++;
 
 	ahash_request_set_tfm(&rctx->fallback_req, tfmctx->fallback_tfm);
-	rctx->fallback_req.base.flags = areq->base.flags &
-					CRYPTO_TFM_REQ_MAY_SLEEP;
+	ahash_request_set_callback(&rctx->fallback_req, areq->base.flags,
+				   areq->base.complete, areq->base.data);
 
 	rctx->fallback_req.nbytes = areq->nbytes;
 	rctx->fallback_req.src = areq->src;
@@ -210,6 +210,7 @@ static int rk_ahash_export(struct ahash_request *req, void *out)
 static int rk_ahash_digest(struct ahash_request *req)
 {
 	struct rk_ahash_rctx *rctx = ahash_request_ctx(req);
+	int ret;
 
 	if (!req->nbytes)
 		return zero_message_process(req);
@@ -217,10 +218,13 @@ static int rk_ahash_digest(struct ahash_request *req)
 	rctx->nents = rk_hash_nents(req);
 	if (rctx->nents < 0)
 		return rctx->nents;
-	if (!rctx->nents)
-		return rk_ahash_digest_fb(req);
+	if (rctx->nents) {
+		ret = rk_crypto_enqueue(&req->base, &rctx->dev);
+		if (ret != -ENODEV)
+			return ret;
+	}
 
-	return rk_crypto_enqueue(&req->base, &rctx->dev);
+	return rk_ahash_digest_fb(req);
 }
 
 static void crypto_ahash_dma_start(struct rk_crypto_info *dev, struct scatterlist *sg)
