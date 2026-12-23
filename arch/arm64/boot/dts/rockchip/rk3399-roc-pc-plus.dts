@@ -244,6 +244,7 @@
 
 /* Station P1 thermal limits, cooling maps and nominal OPPs from the running Armbian DTB. */
 &cpu_thermal {
+	critical-action = "reboot";
 	polling-delay-passive = <100>;
 	/delete-property/ sustainable-power;
 	cooling-maps {
@@ -273,6 +274,7 @@
 &gpu_crit { temperature = <95000>; };
 
 &gpu_thermal {
+	critical-action = "reboot";
 	trips {
 		gpu_alert0: gpu_alert0 {
 			temperature = <75000>;
@@ -325,19 +327,18 @@
 	/delete-property/ rockchip,pvtm-thermal-zone;
 };
 
-/* Keep the display buses off VPLL, which follows the HDMI pixel clock.
- * GPLL / 3 gives 198 MHz ACLK, with the bootloader's /2 HCLK at 99 MHz.
- */
+&tsadc {
+	rockchip,hw-tshut-temp = <110000>;
+};
+
 &vopb {
-	assigned-clocks = <&cru ACLK_VOP0_PRE>;
-	assigned-clock-parents = <&cru PLL_GPLL>;
-	assigned-clock-rates = <198000000>;
+	assigned-clocks = <&cru ACLK_VOP0>, <&cru HCLK_VOP0>;
+	assigned-clock-rates = <400000000>, <100000000>;
 };
 
 &vopl {
-	assigned-clocks = <&cru ACLK_VOP1_PRE>;
-	assigned-clock-parents = <&cru PLL_GPLL>;
-	assigned-clock-rates = <198000000>;
+	assigned-clocks = <&cru ACLK_VOP1>, <&cru HCLK_VOP1>;
+	assigned-clock-rates = <400000000>, <100000000>;
 };
 
 /* Station P1 R7: describe the two physically separate unified L2 caches. */
@@ -428,11 +429,6 @@
 
 &gpu_opp_table {
 	rockchip,thermal-zone = "gpu-thermal";
-};
-
-/* Restore the board's queued transfers. Keep direct commands disabled. */
-&sdhci {
-	/delete-property/ disable-cqe;
 };
 
 /* Match the original SD socket drive strengths without changing pin mux. */
