@@ -75,7 +75,6 @@
 #define IEP_STATUS_DMA_WR_RGB			BIT(6)
 #define IEP_STATUS_DMA_RE_RGB			BIT(7)
 #define IEP_STATUS_VOP_DIRECT_PATH		BIT(8)
-#define IEP_STATUS_RESET_ACK		BIT(9)
 #define IEP_STATUS_DMA_IA_WR_YUV		BIT(16)
 #define IEP_STATUS_DMA_IA_RE_YUV		BIT(17)
 #define IEP_STATUS_DMA_IA_WR_RGB		BIT(18)
@@ -87,7 +86,6 @@
 #define IEP_INT_FRAME_DONE_CLR			BIT(16) /* Frame process done interrupt clear */
 
 #define IEP_FRM_START			0x010 /* Frame start */
-#define IEP_SRST			0x014 /* Soft reset */
 #define IEP_CONFIG_DONE			0x018 /* Configuration done */
 #define IEP_FRM_CNT			0x01c /* Frame counter */
 

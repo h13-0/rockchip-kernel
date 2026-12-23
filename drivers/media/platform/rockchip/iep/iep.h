@@ -28,10 +28,8 @@
 #define IEP_DEFAULT_WIDTH 320U
 #define IEP_DEFAULT_HEIGHT 240U
 
-/* One frame budget, including the final drain (Armbian IEP). */
-#define IEP_FRAME_TIMEOUT_MS 250
-/* RK3399 BSP iep_soft_rst(): 1000 iterations with udelay(1). */
-#define IEP_RESET_TIMEOUT_US 1000
+/* Match MPP_WORK_TIMEOUT_DELAY. A 1088p field takes about 7.5 ms. */
+#define IEP_FIELD_TIMEOUT_MS 500
 
 struct iep_fmt {
 	u32 fourcc;
@@ -59,7 +57,6 @@ struct iep_ctx {
 	u32 dst_sequence;
 
 	struct work_struct job_work;
-	struct mutex job_lock;
 	bool job_abort;
 };
 
@@ -76,8 +73,6 @@ struct rockchip_iep {
 	struct clk *ahb_clk;
 	struct reset_control *rst;
 	int irq;
-	bool offline;
-	struct iep_ctx *stuck;
 
 	/* Shared IRQ: only touch powered registers for an armed frame. */
 	spinlock_t irq_lock;
