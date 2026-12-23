@@ -19,6 +19,7 @@ int rockchip_pmu_pd_off(struct device *dev);
 bool rockchip_pmu_pd_is_on(struct device *dev);
 int rockchip_pmu_idle_request(struct device *dev, bool idle);
 int rockchip_pmu_try_idle_request(struct device *dev, bool idle);
+void rockchip_pmu_mark_dma_unfenced(struct device *dev);
 int rockchip_save_qos(struct device *dev);
 int rockchip_restore_qos(struct device *dev);
 void rockchip_dump_pmu(void);
@@ -55,6 +56,8 @@ static inline int rockchip_pmu_try_idle_request(struct device *dev, bool idle)
 {
 	return -ENOTSUPP;
 }
+
+static inline void rockchip_pmu_mark_dma_unfenced(struct device *dev) { }
 
 static inline int rockchip_save_qos(struct device *dev)
 {

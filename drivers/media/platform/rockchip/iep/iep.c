@@ -806,6 +806,7 @@ static int iep_reset(struct rockchip_iep *iep)
 	ret = rockchip_pmu_try_idle_request(dev, true);
 	if (ret) {
 		WRITE_ONCE(iep->offline, true);
+		rockchip_pmu_mark_dma_unfenced(dev);
 		dev_crit(dev, "DMA not quiesced, retaining buffers: %d\n", ret);
 		return -EBUSY;
 	}

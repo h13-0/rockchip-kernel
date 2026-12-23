@@ -146,6 +146,7 @@ struct rockchip_pm_domain {
 	struct clk_bulk_data *clks;
 	bool is_always_on;
 	bool is_ignore_pwr;
+	bool dma_unfenced;
 	bool is_qos_saved;
 	bool is_qos_need_init;
 	bool is_shaping_need_init;
@@ -806,6 +807,24 @@ int rockchip_pmu_try_idle_request(struct device *dev, bool idle)
 }
 EXPORT_SYMBOL_GPL(rockchip_pmu_try_idle_request);
 
+/*
+ * A runtime PM reference stops protecting the domain once the platform
+ * core detaches the device. Keep the veto on the domain until reboot.
+ */
+void rockchip_pmu_mark_dma_unfenced(struct device *dev)
+{
+	struct rockchip_pm_domain *pd;
+
+	if (!dev->pm_domain)
+		return;
+
+	pd = to_rockchip_pd(pd_to_genpd(dev->pm_domain));
+	rockchip_pmu_lock(pd);
+	pd->dma_unfenced = true;
+	rockchip_pmu_unlock(pd);
+}
+EXPORT_SYMBOL_GPL(rockchip_pmu_mark_dma_unfenced);
+
 int rockchip_pmu_idle_request(struct device *dev, bool idle)
 {
 	return rockchip_pmu_check_idle(rockchip_pmu_try_idle_request(dev, idle));
@@ -1236,6 +1255,11 @@ static int rockchip_pd_power(struct rockchip_pm_domain *pd, bool power_on)
 	}
 
 	rockchip_pmu_lock(pd);
+
+	if (!power_on && pd->dma_unfenced) {
+		rockchip_pmu_unlock(pd);
+		return -EBUSY;
+	}
 
 	if (rockchip_pmu_domain_is_on(pd) != power_on) {
 		if (IS_ERR_OR_NULL(pd->supply) &&
