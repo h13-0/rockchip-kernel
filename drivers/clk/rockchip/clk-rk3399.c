@@ -1618,18 +1618,15 @@ static int protect_clocks[] = {
  * Reconcile the cached parent before OPP chooses the first voltage.
  * Only mirror an already active PLL, never force a new hardware mode.
  */
-static int __init station_p1_sync_bpll(void)
+static int __init rk3399_sync_bpll(void)
 {
 	struct of_phandle_args spec = { .args_count = 1, .args = { PLL_APLLB } };
 	struct clk *clk;
 	int ret;
 
-	if (!of_machine_is_compatible("firefly,roc-rk3399-pc-plus"))
-		return 0;
-
 	spec.np = of_find_compatible_node(NULL, NULL, "rockchip,rk3399-cru");
 	if (!spec.np)
-		return -ENODEV;
+		return 0;
 	clk = of_clk_get_from_provider(&spec);
 	of_node_put(spec.np);
 	if (IS_ERR(clk))
@@ -1639,7 +1636,7 @@ static int __init station_p1_sync_bpll(void)
 	clk_put(clk);
 	return ret;
 }
-arch_initcall(station_p1_sync_bpll);
+arch_initcall(rk3399_sync_bpll);
 #endif
 
 static void __init rk3399_clk_init(struct device_node *np)
