@@ -182,7 +182,6 @@ static int rk_ahash_export(struct ahash_request *req, void *out)
 static int rk_ahash_digest(struct ahash_request *req)
 {
 	struct rk_ahash_rctx *rctx = ahash_request_ctx(req);
-	int ret;
 
 	if (!req->nbytes)
 		return zero_message_process(req);
@@ -190,13 +189,11 @@ static int rk_ahash_digest(struct ahash_request *req)
 	rctx->nents = rk_hash_nents(req);
 	if (rctx->nents < 0)
 		return rctx->nents;
-	if (rctx->nents) {
-		ret = rk_crypto_enqueue(&req->base, &rctx->dev);
-		if (ret != -ENODEV)
-			return ret;
-	}
+	if (!rctx->nents)
+		return rk_ahash_digest_fb(req);
 
-	return rk_ahash_digest_fb(req);
+	rctx->dev = get_rk_crypto();
+	return crypto_transfer_hash_request_to_engine(rctx->dev->engine, req);
 }
 
 static void crypto_ahash_dma_start(struct rk_crypto_info *dev, struct scatterlist *sg)
@@ -306,7 +303,6 @@ complete:
 	local_bh_disable();
 	crypto_finalize_hash_request(engine, breq, err);
 	local_bh_enable();
-	rk_crypto_put(rkc);
 
 	return 0;
 }

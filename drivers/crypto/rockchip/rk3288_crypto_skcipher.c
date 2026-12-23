@@ -91,15 +91,12 @@ static int rk_cipher_fallback(struct skcipher_request *areq)
 static int rk_cipher_handle_req(struct skcipher_request *req)
 {
 	struct rk_cipher_rctx *rctx = skcipher_request_ctx(req);
-	int ret;
 
-	if (!rk_cipher_need_fallback(req)) {
-		ret = rk_crypto_enqueue(&req->base, &rctx->dev);
-		if (ret != -ENODEV)
-			return ret;
-	}
+	if (rk_cipher_need_fallback(req))
+		return rk_cipher_fallback(req);
 
-	return rk_cipher_fallback(req);
+	rctx->dev = get_rk_crypto();
+	return crypto_transfer_skcipher_request_to_engine(rctx->dev->engine, req);
 }
 
 static int rk_aes_setkey(struct crypto_skcipher *cipher,
@@ -401,7 +398,6 @@ complete:
 	local_bh_disable();
 	crypto_finalize_skcipher_request(engine, areq, err);
 	local_bh_enable();
-	rk_crypto_put(rkc);
 	return 0;
 }
 

@@ -31,45 +31,18 @@ static struct rockchip_ip rocklist = {
 	.lock = __SPIN_LOCK_UNLOCKED(rocklist.lock),
 };
 
-/* Algorithms outlive individual engines, including the last one. */
 static unsigned int rk_registered;
-static DEFINE_MUTEX(rk_crypto_devs_lock);
-#ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_TRNG
-static struct rk_crypto_info *rk_trng;
-#endif
 
-void rk_crypto_put(struct rk_crypto_info *rk)
+struct rk_crypto_info *get_rk_crypto(void)
 {
-	if (refcount_dec_and_test(&rk->users))
-		complete(&rk->drained);
-}
+	struct rk_crypto_info *first;
 
-int rk_crypto_enqueue(struct crypto_async_request *req, struct rk_crypto_info **dev)
-{
-	struct rk_crypto_info *rk;
-	int ret;
-
-	scoped_guard(spinlock_bh, &rocklist.lock) {
-		rk = list_first_entry_or_null(&rocklist.dev_list,
-					      struct rk_crypto_info, list);
-		if (!rk)
-			return -ENODEV;
-		list_rotate_left(&rocklist.dev_list);
-		refcount_inc(&rk->users);
-	}
-
-	*dev = rk;
-	if (crypto_tfm_alg_type(req->tfm) == CRYPTO_ALG_TYPE_AHASH)
-		ret = crypto_transfer_hash_request_to_engine(rk->engine, ahash_request_cast(req));
-	else
-		ret = crypto_transfer_skcipher_request_to_engine(rk->engine,
-							 skcipher_request_cast(req));
-
-	/* A backlogged request also owns its reference. */
-	if (ret != -EINPROGRESS && ret != -EBUSY)
-		rk_crypto_put(rk);
-
-	return ret;
+	spin_lock_bh(&rocklist.lock);
+	first = list_first_entry_or_null(&rocklist.dev_list,
+					 struct rk_crypto_info, list);
+	list_rotate_left(&rocklist.dev_list);
+	spin_unlock_bh(&rocklist.lock);
+	return first;
 }
 
 /*
@@ -298,19 +271,11 @@ static const struct of_device_id crypto_of_id_table[] = {
 };
 MODULE_DEVICE_TABLE(of, crypto_of_id_table);
 
-/* Drop the list reference after unlink. Engine stop has a finite timeout. */
-static void rk_crypto_drain(struct rk_crypto_info *rk)
-{
-	rk_crypto_put(rk);
-	wait_for_completion(&rk->drained);
-	crypto_engine_exit(rk->engine);
-	rk_crypto_pm_exit(rk);
-}
-
 static int rk_crypto_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct rk_crypto_info *crypto_info;
+	bool first;
 	int err = 0;
 
 	crypto_info = devm_kzalloc(&pdev->dev,
@@ -378,37 +343,23 @@ static int rk_crypto_probe(struct platform_device *pdev)
 	if (err)
 		goto err_pm;
 
-	refcount_set(&crypto_info->users, 1);
-	init_completion(&crypto_info->drained);
-	mutex_lock(&rk_crypto_devs_lock);
 	spin_lock_bh(&rocklist.lock);
+	first = list_empty(&rocklist.dev_list);
 	list_add_tail(&crypto_info->list, &rocklist.dev_list);
 	spin_unlock_bh(&rocklist.lock);
 
-	if (rk_registered < ARRAY_SIZE(rk_cipher_algs)) {
+	if (first) {
 		err = rk_crypto_register(crypto_info);
-		if (err) {
-			dev_err(dev, "Fail to register crypto algorithms");
-			goto err_register_alg;
-		}
-
+		if (err)
+			dev_err(dev, "Failed to register crypto algorithms: %d\n", err);
+#ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_TRNG
+		crypto_info->rng_registered = !rk3288_hwrng_register(crypto_info);
+#endif
 		register_debugfs();
 	}
-#ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_TRNG
-	if (!rk_trng && !rk3288_hwrng_register(crypto_info))
-		rk_trng = crypto_info;
-#endif
-	mutex_unlock(&rk_crypto_devs_lock);
 
 	return 0;
 
-err_register_alg:
-	spin_lock_bh(&rocklist.lock);
-	list_del(&crypto_info->list);
-	spin_unlock_bh(&rocklist.lock);
-	mutex_unlock(&rk_crypto_devs_lock);
-	rk_crypto_drain(crypto_info);
-	goto err_crypto;
 err_pm:
 	crypto_engine_exit(crypto_info->engine);
 err_crypto:
@@ -420,17 +371,15 @@ static void rk_crypto_remove(struct platform_device *pdev)
 {
 	struct rk_crypto_info *crypto_tmp = platform_get_drvdata(pdev);
 
-	guard(mutex)(&rk_crypto_devs_lock);
 #ifdef CONFIG_CRYPTO_DEV_ROCKCHIP_TRNG
-	if (crypto_tmp == rk_trng) {
+	if (crypto_tmp->rng_registered)
 		rk3288_hwrng_unregister(crypto_tmp);
-		rk_trng = NULL;
-	}
 #endif
 	spin_lock_bh(&rocklist.lock);
 	list_del(&crypto_tmp->list);
 	spin_unlock_bh(&rocklist.lock);
-	rk_crypto_drain(crypto_tmp);
+	crypto_engine_exit(crypto_tmp->engine);
+	rk_crypto_pm_exit(crypto_tmp);
 }
 
 static struct platform_driver crypto_driver = {
@@ -438,6 +387,7 @@ static struct platform_driver crypto_driver = {
 	.remove_new	= rk_crypto_remove,
 	.driver		= {
 		.name	= "rk3288-crypto",
+		.suppress_bind_attrs = true,
 		.pm		= &rk_crypto_pm_ops,
 		.of_match_table	= crypto_of_id_table,
 	},

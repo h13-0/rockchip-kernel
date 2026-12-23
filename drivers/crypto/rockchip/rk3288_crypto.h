@@ -14,7 +14,6 @@
 #include <linux/hw_random.h>
 #include <linux/interrupt.h>
 #include <linux/pm_runtime.h>
-#include <linux/refcount.h>
 #include <linux/scatterlist.h>
 #include <linux/types.h>
 
@@ -221,11 +220,10 @@ struct rk_crypto_info {
 	int				irq;
 	struct mutex			lock;
 	struct hwrng			hwrng;
+	bool			rng_registered;
 	unsigned long nreq;
 	struct crypto_engine *engine;
 	struct completion complete;
-	refcount_t users;
-	struct completion drained;
 	int status;
 	unsigned long hwrng_stat_req;
 	unsigned long hwrng_stat_bytes;
@@ -286,8 +284,7 @@ extern struct rk_crypto_tmp rk_ahash_sha1;
 extern struct rk_crypto_tmp rk_ahash_sha256;
 extern struct rk_crypto_tmp rk_ahash_md5;
 
-void rk_crypto_put(struct rk_crypto_info *rk);
-int rk_crypto_enqueue(struct crypto_async_request *req, struct rk_crypto_info **dev);
+struct rk_crypto_info *get_rk_crypto(void);
 int rk_crypto_wait_dma(struct rk_crypto_info *rk);
 void rk_crypto_reset(struct rk_crypto_info *rk);
 int rk3288_hwrng_register(struct rk_crypto_info *rk);
