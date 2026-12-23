@@ -46,25 +46,27 @@ static int rk_hash_nents(struct ahash_request *req)
 	return fallback ? 0 : nents;
 }
 
-static int rk_ahash_digest_fb(struct ahash_request *areq)
+static struct ahash_request *rk_ahash_prepare_fb(struct ahash_request *req)
 {
-	struct rk_ahash_rctx *rctx = ahash_request_ctx(areq);
-	struct crypto_ahash *tfm = crypto_ahash_reqtfm(areq);
-	struct rk_ahash_ctx *tfmctx = crypto_ahash_ctx(tfm);
-	struct ahash_alg *alg = crypto_ahash_alg(tfm);
+	struct rk_ahash_ctx *ctx = crypto_ahash_ctx(crypto_ahash_reqtfm(req));
+	struct rk_ahash_rctx *rctx = ahash_request_ctx(req);
+	struct ahash_request *fb = &rctx->fallback_req;
+
+	ahash_request_set_tfm(fb, ctx->fallback_tfm);
+	ahash_request_set_callback(fb, req->base.flags, req->base.complete,
+				   req->base.data);
+	return fb;
+}
+
+static int rk_ahash_digest_fb(struct ahash_request *req)
+{
+	struct ahash_alg *alg = crypto_ahash_alg(crypto_ahash_reqtfm(req));
 	struct rk_crypto_tmp *algt = container_of(alg, struct rk_crypto_tmp, alg.hash.base);
+	struct ahash_request *fb = rk_ahash_prepare_fb(req);
 
 	algt->stat_fb++;
-
-	ahash_request_set_tfm(&rctx->fallback_req, tfmctx->fallback_tfm);
-	ahash_request_set_callback(&rctx->fallback_req, areq->base.flags,
-				   areq->base.complete, areq->base.data);
-
-	rctx->fallback_req.nbytes = areq->nbytes;
-	rctx->fallback_req.src = areq->src;
-	rctx->fallback_req.result = areq->result;
-
-	return crypto_ahash_digest(&rctx->fallback_req);
+	ahash_request_set_crypt(fb, req->src, req->result, req->nbytes);
+	return crypto_ahash_digest(fb);
 }
 
 static int zero_message_process(struct ahash_request *req)
@@ -124,61 +126,31 @@ static void rk_ahash_reg_init(struct ahash_request *req,
 
 static int rk_ahash_init(struct ahash_request *req)
 {
-	struct rk_ahash_rctx *rctx = ahash_request_ctx(req);
-	struct crypto_ahash *tfm = crypto_ahash_reqtfm(req);
-	struct rk_ahash_ctx *ctx = crypto_ahash_ctx(tfm);
-
-	ahash_request_set_tfm(&rctx->fallback_req, ctx->fallback_tfm);
-	rctx->fallback_req.base.flags = req->base.flags &
-					CRYPTO_TFM_REQ_MAY_SLEEP;
-
-	return crypto_ahash_init(&rctx->fallback_req);
+	return crypto_ahash_init(rk_ahash_prepare_fb(req));
 }
 
 static int rk_ahash_update(struct ahash_request *req)
 {
-	struct rk_ahash_rctx *rctx = ahash_request_ctx(req);
-	struct crypto_ahash *tfm = crypto_ahash_reqtfm(req);
-	struct rk_ahash_ctx *ctx = crypto_ahash_ctx(tfm);
+	struct ahash_request *fb = rk_ahash_prepare_fb(req);
 
-	ahash_request_set_tfm(&rctx->fallback_req, ctx->fallback_tfm);
-	rctx->fallback_req.base.flags = req->base.flags &
-					CRYPTO_TFM_REQ_MAY_SLEEP;
-	rctx->fallback_req.nbytes = req->nbytes;
-	rctx->fallback_req.src = req->src;
-
-	return crypto_ahash_update(&rctx->fallback_req);
+	ahash_request_set_crypt(fb, req->src, NULL, req->nbytes);
+	return crypto_ahash_update(fb);
 }
 
 static int rk_ahash_final(struct ahash_request *req)
 {
-	struct rk_ahash_rctx *rctx = ahash_request_ctx(req);
-	struct crypto_ahash *tfm = crypto_ahash_reqtfm(req);
-	struct rk_ahash_ctx *ctx = crypto_ahash_ctx(tfm);
+	struct ahash_request *fb = rk_ahash_prepare_fb(req);
 
-	ahash_request_set_tfm(&rctx->fallback_req, ctx->fallback_tfm);
-	rctx->fallback_req.base.flags = req->base.flags &
-					CRYPTO_TFM_REQ_MAY_SLEEP;
-	rctx->fallback_req.result = req->result;
-
-	return crypto_ahash_final(&rctx->fallback_req);
+	ahash_request_set_crypt(fb, NULL, req->result, 0);
+	return crypto_ahash_final(fb);
 }
 
 static int rk_ahash_finup(struct ahash_request *req)
 {
-	struct rk_ahash_rctx *rctx = ahash_request_ctx(req);
-	struct crypto_ahash *tfm = crypto_ahash_reqtfm(req);
-	struct rk_ahash_ctx *ctx = crypto_ahash_ctx(tfm);
+	struct ahash_request *fb = rk_ahash_prepare_fb(req);
 
-	ahash_request_set_tfm(&rctx->fallback_req, ctx->fallback_tfm);
-	rctx->fallback_req.base.flags = req->base.flags &
-					CRYPTO_TFM_REQ_MAY_SLEEP;
-
-	rctx->fallback_req.nbytes = req->nbytes;
-	rctx->fallback_req.src = req->src;
-	rctx->fallback_req.result = req->result;
-
-	return crypto_ahash_finup(&rctx->fallback_req);
+	ahash_request_set_crypt(fb, req->src, req->result, req->nbytes);
+	return crypto_ahash_finup(fb);
 }
 
 static int rk_ahash_import(struct ahash_request *req, const void *in)
