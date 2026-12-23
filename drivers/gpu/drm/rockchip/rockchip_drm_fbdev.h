@@ -7,13 +7,11 @@
 #ifndef _ROCKCHIP_DRM_FBDEV_H
 #define _ROCKCHIP_DRM_FBDEV_H
 
-#if defined(CONFIG_DRM_FBDEV_EMULATION)
-int rockchip_drm_fbdev_init(struct drm_device *dev);
+#ifdef CONFIG_DRM_FBDEV_EMULATION
+int rockchip_drm_fbdev_probe(struct drm_fb_helper *helper,
+			     struct drm_fb_helper_surface_size *sizes);
 #else
-static inline int rockchip_drm_fbdev_init(struct drm_device *dev)
-{
-	return 0;
-}
+#define rockchip_drm_fbdev_probe NULL
 #endif
 
 #endif /* _ROCKCHIP_DRM_FBDEV_H */
