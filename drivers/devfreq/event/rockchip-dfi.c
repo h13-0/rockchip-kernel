@@ -16,7 +16,7 @@
 #include <linux/regmap.h>
 #include <linux/slab.h>
 #include <linux/list.h>
-#include <linux/seqlock.h>
+#include <linux/spinlock.h>
 #include <linux/of.h>
 #include <linux/of_device.h>
 #include <linux/bitfield.h>
@@ -111,12 +111,8 @@ struct rockchip_dfi {
 	struct devfreq_event_desc desc;
 	struct dmc_count last_event_count;
 
-	/* RK3399 restarts each DDRMON interval at zero. */
-	bool reset_on_sample;
 	raw_spinlock_t sample_lock;
-	struct dmc_count last_perf_count;
 	struct dmc_count total_count;
-	seqlock_t count_seqlock; /* protects last_perf_count and total_count */
 
 	struct device *dev;
 	void __iomem *regs;
@@ -370,10 +366,7 @@ static void rockchip_dfi_read_counters(struct rockchip_dfi *dfi, struct dmc_coun
 	if (ret)
 		return;
 
-	if (dfi->reset_on_sample)
-		raw_spin_lock_irqsave(&dfi->sample_lock, flags);
-	else
-		local_irq_save(flags);
+	raw_spin_lock_irqsave(&dfi->sample_lock, flags);
 	rockchip_dfi_stop_counters(dfi);
 
 	for (i = 0; i < dfi->max_channels; i++) {
@@ -391,23 +384,18 @@ static void rockchip_dfi_read_counters(struct rockchip_dfi *dfi, struct dmc_coun
 	}
 
 	rockchip_dfi_start_counters(dfi);
-	if (dfi->reset_on_sample) {
-		/* Account for every interval once, including timer and devfreq reads. */
-		for (i = 0; i < dfi->max_channels; i++) {
-			struct dmc_count_channel *sum = &dfi->total_count.c[i];
+	for (i = 0; i < dfi->max_channels; i++) {
+		struct dmc_count_channel *sum = &dfi->total_count.c[i];
 
-			if (!(dfi->channel_mask & BIT(i)))
-				continue;
-			sum->read_access += res->c[i].read_access;
-			sum->write_access += res->c[i].write_access;
-			sum->access += res->c[i].access;
-			sum->clock_cycles += res->c[i].clock_cycles;
-		}
-		*res = dfi->total_count;
-		raw_spin_unlock_irqrestore(&dfi->sample_lock, flags);
-	} else {
-		local_irq_restore(flags);
+		if (!(dfi->channel_mask & BIT(i)))
+			continue;
+		sum->read_access += res->c[i].read_access;
+		sum->write_access += res->c[i].write_access;
+		sum->access += res->c[i].access;
+		sum->clock_cycles += res->c[i].clock_cycles;
 	}
+	*res = dfi->total_count;
+	raw_spin_unlock_irqrestore(&dfi->sample_lock, flags);
 
 	rockchip_dfi_clk_disable(dfi);
 }
@@ -427,7 +415,7 @@ static int rockchip_dfi_event_enable(struct devfreq_event_dev *edev)
 	int ret;
 
 	ret = rockchip_dfi_enable(dfi);
-	if (!ret && dfi->reset_on_sample)
+	if (!ret)
 		rockchip_dfi_read_counters(dfi, &dfi->last_event_count);
 	return ret;
 }
@@ -454,12 +442,8 @@ static int rockchip_dfi_get_event(struct devfreq_event_dev *edev,
 		if (!(dfi->channel_mask & BIT(i)))
 			continue;
 
-		a = count.c[i].access;
-		c = count.c[i].clock_cycles;
-		if (dfi->reset_on_sample) {
-			a -= dfi->last_event_count.c[i].access;
-			c -= dfi->last_event_count.c[i].clock_cycles;
-		}
+		a = count.c[i].access - dfi->last_event_count.c[i].access;
+		c = count.c[i].clock_cycles - dfi->last_event_count.c[i].clock_cycles;
 
 		if (a > access || (!access && c > clock_cycles)) {
 			access = a;
@@ -492,28 +476,6 @@ static const struct devfreq_event_ops rockchip_dfi_ops = {
 };
 
 #ifdef CONFIG_PERF_EVENTS
-
-static void rockchip_ddr_perf_counters_add(struct rockchip_dfi *dfi,
-					   const struct dmc_count *now,
-					   struct dmc_count *res)
-{
-	const struct dmc_count *last = &dfi->last_perf_count;
-	int i;
-
-	for (i = 0; i < dfi->max_channels; i++) {
-		if (!(dfi->channel_mask & BIT(i)))
-			continue;
-
-		res->c[i].read_access = dfi->total_count.c[i].read_access +
-			(now->c[i].read_access - last->c[i].read_access);
-		res->c[i].write_access = dfi->total_count.c[i].write_access +
-			(now->c[i].write_access - last->c[i].write_access);
-		res->c[i].access = dfi->total_count.c[i].access +
-			(now->c[i].access - last->c[i].access);
-		res->c[i].clock_cycles = dfi->total_count.c[i].clock_cycles +
-			(now->c[i].clock_cycles - last->c[i].clock_cycles);
-	}
-}
 
 static ssize_t ddr_perf_cpumask_show(struct device *dev,
 				struct device_attribute *attr, char *buf)
@@ -620,8 +582,7 @@ static int rockchip_ddr_perf_event_init(struct perf_event *event)
 		return -EINVAL;
 	}
 
-	if (dfi->reset_on_sample)
-		event->cpu = dfi->cpu;
+	event->cpu = dfi->cpu;
 
 	return 0;
 }
@@ -630,20 +591,11 @@ static u64 rockchip_ddr_perf_event_get_count(struct perf_event *event)
 {
 	struct rockchip_dfi *dfi = container_of(event->pmu, struct rockchip_dfi, pmu);
 	int blen = dfi->burst_len;
-	struct dmc_count total, now;
-	unsigned int seq;
+	struct dmc_count total;
 	u64 count = 0;
 	int i;
 
-	if (dfi->reset_on_sample) {
-		rockchip_dfi_read_counters(dfi, &total);
-	} else {
-		rockchip_dfi_read_counters(dfi, &now);
-		do {
-			seq = read_seqbegin(&dfi->count_seqlock);
-			rockchip_ddr_perf_counters_add(dfi, &now, &total);
-		} while (read_seqretry(&dfi->count_seqlock, seq));
-	}
+	rockchip_dfi_read_counters(dfi, &total);
 
 	switch (event->attr.config) {
 	case PERF_EVENT_CYCLES:
@@ -716,13 +668,8 @@ static int rockchip_ddr_perf_event_add(struct perf_event *event, int flags)
 
 	dfi->active_events++;
 
-	if (dfi->active_events == 1) {
-		if (!dfi->reset_on_sample) {
-			dfi->total_count = (struct dmc_count){};
-			rockchip_dfi_read_counters(dfi, &dfi->last_perf_count);
-		}
+	if (dfi->active_events == 1)
 		hrtimer_start(&dfi->timer, ns_to_ktime(NSEC_PER_SEC), HRTIMER_MODE_REL);
-	}
 
 	if (flags & PERF_EF_START)
 		rockchip_ddr_perf_event_start(event, flags);
@@ -750,21 +697,10 @@ static void rockchip_ddr_perf_event_del(struct perf_event *event, int flags)
 static enum hrtimer_restart rockchip_dfi_timer(struct hrtimer *timer)
 {
 	struct rockchip_dfi *dfi = container_of(timer, struct rockchip_dfi, timer);
-	struct dmc_count now = {0}, total = {0};
+	struct dmc_count total;
 
-	rockchip_dfi_read_counters(dfi, &now);
-	if (dfi->reset_on_sample)
-		goto rearm;
-
-	write_seqlock(&dfi->count_seqlock);
-
-	rockchip_ddr_perf_counters_add(dfi, &now, &total);
-	dfi->total_count = total;
-	dfi->last_perf_count = now;
-
-	write_sequnlock(&dfi->count_seqlock);
-
-rearm:
+	/* Sample before the 32-bit hardware counters wrap. */
+	rockchip_dfi_read_counters(dfi, &total);
 	hrtimer_forward_now(&dfi->timer, ns_to_ktime(NSEC_PER_SEC));
 
 	return HRTIMER_RESTART;
@@ -815,8 +751,6 @@ static int rockchip_ddr_perf_init(struct rockchip_dfi *dfi)
 {
 	struct pmu *pmu = &dfi->pmu;
 	int ret;
-
-	seqlock_init(&dfi->count_seqlock);
 
 	pmu->module = THIS_MODULE;
 	pmu->capabilities = PERF_PMU_CAP_NO_EXCLUDE;
@@ -1007,8 +941,6 @@ static int rk3399_dfi_init(struct rockchip_dfi *dfi)
 	 * Perf and the hrtimer sample in atomic context. Keep the monitor
 	 * clock enabled rather than preparing it from those callbacks.
 	 */
-	dfi->reset_on_sample = true;
-	raw_spin_lock_init(&dfi->sample_lock);
 	return PTR_ERR_OR_ZERO(devm_clk_get_enabled(dfi->dev, "pclk_ddr_mon"));
 };
 
@@ -1151,6 +1083,7 @@ static int rockchip_dfi_probe(struct platform_device *pdev)
 	if (!dfi)
 		return -ENOMEM;
 
+	raw_spin_lock_init(&dfi->sample_lock);
 	dfi->regs = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(dfi->regs))
 		return PTR_ERR(dfi->regs);
