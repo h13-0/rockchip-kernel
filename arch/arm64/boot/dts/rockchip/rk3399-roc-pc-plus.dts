@@ -165,6 +165,7 @@
 };
 
 &rockchip_suspend {
+	rockchip,pwm-regulator-config = <PWM2_REGULATOR_EN>;
 	/delete-property/ rockchip,sleep-mode-config;
 	status = "okay";
 };
