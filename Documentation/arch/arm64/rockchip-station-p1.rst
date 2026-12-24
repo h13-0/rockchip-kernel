@@ -35,6 +35,26 @@ to the merge command in a fresh output directory. The fragment changes
 the kernel release. Use the matching modules and generate the initramfs
 on the target system. Bootloader, firmware and MPP userspace are separate.
 
+System sleep
+============
+
+Deep sleep requires the Rockchip RK3399 DDR v1.30 loader. The original
+U-Boot TPL hangs during a suspend/resume cycle on this board. The tested
+idbloader combines rk3399_ddr_800MHz_v1.30.bin with the original SPL.
+Its SHA-256 over 262144 bytes starting at eMMC sector 64 is::
+
+  d63b96142abb204384cc8443c25542b884b19f1f1fe53d1c7a53e68efd67af54
+
+Keep mem_sleep_default=s2idle on the kernel command line until the
+loader and wake sources have been verified. Select deep explicitly in
+/sys/power/mem_sleep for testing, then write mem to /sys/power/state.
+Check that the boot ID stays the same and the suspend count increases.
+
+The HYM8563 interrupt is falling-edge triggered. Use only pulsed timer
+interrupts on this board. Calendar alarms can hold INT low on backup
+power if Linux cannot acknowledge them. The 1 Hz timer supports up to
+255 seconds. Use the RK808 RTC for longer alarms.
+
 IEP regression checks
 =====================
 
