@@ -164,6 +164,11 @@
 	};
 };
 
+&rockchip_suspend {
+	/delete-property/ rockchip,sleep-mode-config;
+	status = "okay";
+};
+
 &u2phy0 {
 	status = "okay";
 
