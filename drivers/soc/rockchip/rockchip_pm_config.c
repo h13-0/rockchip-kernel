@@ -703,7 +703,7 @@ static int pm_config_prepare(struct device *dev)
 				 0);
 
 	if (state >= RK_PM_STATE_MAX)
-		return 0;
+		return pm_runtime_resume_and_get(dev);
 
 	config = &sleep_config[state];
 
