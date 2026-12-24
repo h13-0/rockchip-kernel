@@ -35,19 +35,6 @@ to the merge command in a fresh output directory. The fragment changes
 the kernel release. Use the matching modules and generate the initramfs
 on the target system. Bootloader, firmware and MPP userspace are separate.
 
-System sleep
-============
-
-On the ROC-RK3399-PC Plus, firmware advertises PSCI SYSTEM_SUSPEND,
-but timed wakeups failed on the tested boards.  Skip registration of
-platform suspend on this compatible.  Keep suspend-to-idle available
-through both "freeze" and "mem".
-
-Check that /sys/power/mem_sleep shows only "[s2idle]" and that writing
-"deep" to it fails with EINVAL.  Test timed wakeup from "mem" and verify
-that the boot ID is unchanged.  An RTC alarm delivered during suspend-to-idle
-does not validate the firmware resume path.
-
 IEP regression checks
 =====================
 
