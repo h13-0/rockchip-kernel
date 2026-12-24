@@ -12,6 +12,7 @@
 #include <linux/module.h>
 #include <linux/clk-provider.h>
 #include <linux/i2c.h>
+#include <linux/irq.h>
 #include <linux/bcd.h>
 #include <linux/rtc.h>
 
@@ -156,29 +157,38 @@ static int hym8563_rtc_set_time(struct device *dev, struct rtc_time *tm)
 	return 0;
 }
 
-static int hym8563_rtc_alarm_irq_enable(struct device *dev,
-					unsigned int enabled)
+static int hym8563_stop_alarm(struct i2c_client *client)
+{
+	int ret;
+
+	ret = i2c_smbus_write_byte_data(client, HYM8563_CTL2, 0);
+	if (ret < 0)
+		return ret;
+
+	return i2c_smbus_write_byte_data(client, HYM8563_TMR_CNT, 0);
+}
+
+static int hym8563_rtc_alarm_irq_enable(struct device *dev, unsigned int enabled)
 {
 	struct i2c_client *client = to_i2c_client(dev);
 	struct hym8563 *hym8563 = i2c_get_clientdata(client);
-	int data;
+	u8 data = HYM8563_CTL2_AIE;
 
-	data = i2c_smbus_read_byte_data(client, HYM8563_CTL2);
-	if (data < 0)
-		return data;
+	if (!enabled)
+		return hym8563_stop_alarm(client);
 
-	if (enabled) {
-		if (hym8563->alarm_or_timer_irq)
-			data |= HYM8563_CTL2_TIE;
-		else
-			data |= HYM8563_CTL2_AIE;
-	} else {
-		data &= ~HYM8563_CTL2_TIE;
-		data &= ~HYM8563_CTL2_AIE;
+	if (hym8563->alarm_or_timer_irq) {
+		data = HYM8563_CTL2_TIE;
+		/* Pulse INT on falling-edge inputs instead of holding it low. */
+		if (client->irq > 0 &&
+		    irq_get_trigger_type(client->irq) == IRQ_TYPE_EDGE_FALLING)
+			data |= HYM8563_CTL2_TI_TP;
 	}
 
+	/* Writing one preserves flags set since the alarm was programmed. */
+	data |= HYM8563_CTL2_AF | HYM8563_CTL2_TF;
 	return i2c_smbus_write_byte_data(client, HYM8563_CTL2, data);
-};
+}
 
 static int hym8563_rtc_read_alarm(struct device *dev, struct rtc_wkalrm *alm)
 {
@@ -227,11 +237,7 @@ static int hym8563_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
 	u8 buf[4];
 	int ret;
 
-	ret = i2c_smbus_write_byte_data(client, HYM8563_TMR_CNT, 0);
-	if (ret < 0)
-		return ret;
-
-	ret = i2c_smbus_write_byte_data(client, HYM8563_CTL2, 0);
+	ret = hym8563_stop_alarm(client);
 	if (ret < 0)
 		return ret;
 
@@ -242,23 +248,11 @@ static int hym8563_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
 	now = rtc_tm_to_time64(&tm);
 	interval = alarm - now;
 
-	/* store alarm tm_sec */
-	hym8563->alarm_tm_sec = alm_tm->tm_sec;
+	if (interval <= 0)
+		return -ETIME;
 
-	dev_info(dev, "%s: now:    %ptR\n", __func__, &tm);
-	dev_info(dev, "%s: expired:%ptR\n", __func__, alm_tm);
-	if (interval < HYM8563_TMR_MAXCNT) {
-		hym8563->alarm_or_timer_irq = 1;
-		/* set timer */
-		i2c_smbus_write_byte_data(client, HYM8563_TMR_CNT, (u8)interval);
-		dev_info(&client->dev, "%s: set %dm%ds timer, interval=%ds\n",
-			 __func__, ((u8)interval)/60, ((u8)interval)%60, (u8)interval);
-	} else {
-		hym8563->alarm_or_timer_irq = 0;
-		/* set alarm */
-		alm_tm->tm_sec = 0;
-		dev_info(dev, "%s: set alarm %ptR\n", __func__, alm_tm);
-	}
+	hym8563->alarm_tm_sec = alm_tm->tm_sec;
+	hym8563->alarm_or_timer_irq = interval < HYM8563_TMR_MAXCNT;
 
 	buf[0] = (alm_tm->tm_min < 60 && alm_tm->tm_min >= 0) ?
 			bin2bcd(alm_tm->tm_min) : HYM8563_ALM_BIT_DISABLE;
@@ -275,6 +269,12 @@ static int hym8563_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
 	ret = i2c_smbus_write_i2c_block_data(client, HYM8563_ALM_MIN, 4, buf);
 	if (ret < 0)
 		return ret;
+
+	if (hym8563->alarm_or_timer_irq) {
+		ret = i2c_smbus_write_byte_data(client, HYM8563_TMR_CNT, interval);
+		if (ret < 0)
+			return ret;
+	}
 
 	return hym8563_rtc_alarm_irq_enable(dev, alm->enabled);
 }
@@ -424,41 +424,29 @@ static struct clk *hym8563_clkout_register_clk(struct hym8563 *hym8563)
 }
 #endif
 
-/*
- * The alarm interrupt is implemented as a level-low interrupt in the
- * hym8563, while the timer interrupt uses a falling edge.
- * We don't use the timer at all, so the interrupt is requested to
- * use the level-low trigger.
- */
 static irqreturn_t hym8563_irq(int irq, void *dev_id)
 {
-	struct hym8563 *hym8563 = (struct hym8563 *)dev_id;
+	struct hym8563 *hym8563 = dev_id;
 	struct i2c_client *client = hym8563->client;
 	int data, ret;
 
 	rtc_lock(hym8563->rtc);
-
-	/* Clear the alarm flag */
-
 	data = i2c_smbus_read_byte_data(client, HYM8563_CTL2);
 	if (data < 0) {
-		dev_err(&client->dev, "%s: error reading i2c data %d\n",
-			__func__, data);
+		dev_err(&client->dev, "failed to read IRQ status: %d\n", data);
 		goto out;
 	}
 
-	dev_info(&client->dev, "%s: irq stat 0x%x\n", __func__, data);
-	data &= ~HYM8563_CTL2_AF;
-	/*clean timer irq and reset timer count down*/
-	data &= ~HYM8563_CTL2_TF;
-	i2c_smbus_write_byte_data(client, HYM8563_TMR_CNT, 0);
+	/* The calendar may set AF while only the countdown IRQ is enabled. */
+	if (!((data & HYM8563_CTL2_TIE) && (data & HYM8563_CTL2_TF)) &&
+	    !((data & HYM8563_CTL2_AIE) && (data & HYM8563_CTL2_AF)))
+		goto out;
 
-	ret = i2c_smbus_write_byte_data(client, HYM8563_CTL2, data);
-	if (ret < 0) {
-		dev_err(&client->dev, "%s: error writing i2c data %d\n",
-			__func__, ret);
-	}
+	ret = hym8563_stop_alarm(client);
+	if (ret < 0)
+		dev_err(&client->dev, "failed to clear IRQ: %d\n", ret);
 
+	rtc_update_irq(hym8563->rtc, 1, RTC_IRQF | RTC_AF);
 out:
 	rtc_unlock(hym8563->rtc);
 	return IRQ_HANDLED;
@@ -478,28 +466,11 @@ static int hym8563_init_device(struct i2c_client *client)
 	if (ret < 0)
 		return ret;
 
-	ret = i2c_smbus_read_byte_data(client, HYM8563_CTL2);
+	ret = hym8563_stop_alarm(client);
 	if (ret < 0)
 		return ret;
 
-	/* Disable alarm and timer interrupts */
-	ret &= ~HYM8563_CTL2_AIE;
-	ret &= ~HYM8563_CTL2_TIE;
-
-	/* Clear any pending alarm and timer flags */
-	if (ret & HYM8563_CTL2_AF)
-		ret &= ~HYM8563_CTL2_AF;
-
-	if (ret & HYM8563_CTL2_TF)
-		ret &= ~HYM8563_CTL2_TF;
-
-	ret &= ~HYM8563_CTL2_TI_TP;
-
-	/* Reset timer cnt and Set timer countdown 1s per count */
-	i2c_smbus_write_byte_data(client, HYM8563_TMR_CNT, 0);
-	i2c_smbus_write_byte_data(client, HYM8563_TMR_CTL, HYM8563_TMR_CFG);
-
-	return i2c_smbus_write_byte_data(client, HYM8563_CTL2, ret);
+	return i2c_smbus_write_byte_data(client, HYM8563_TMR_CTL, HYM8563_TMR_CFG);
 }
 
 #ifdef CONFIG_PM_SLEEP
