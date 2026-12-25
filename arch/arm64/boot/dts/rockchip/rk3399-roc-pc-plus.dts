@@ -338,20 +338,6 @@
 	resets = <&cru SRST_P_WDT0>;
 };
 
-/* Use the nominal CPU voltages. There is no soc-thermal zone on this board. */
-&cluster0_opp {
-	/delete-property/ rockchip,pvtm-voltage-sel;
-	/delete-property/ rockchip,bin-scaling-sel;
-	/delete-property/ rockchip,avs-scale;
-	/delete-property/ rockchip,pvtm-thermal-zone;
-};
-&cluster1_opp {
-	/delete-property/ rockchip,pvtm-voltage-sel;
-	/delete-property/ rockchip,bin-scaling-sel;
-	/delete-property/ rockchip,avs-scale;
-	/delete-property/ rockchip,pvtm-thermal-zone;
-};
-
 &vopb {
 	assigned-clocks = <&cru ACLK_VOP0>, <&cru HCLK_VOP0>;
 	assigned-clock-rates = <400000000>, <100000000>;
