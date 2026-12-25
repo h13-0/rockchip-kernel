@@ -83,3 +83,7 @@ after boot and fbdev readback with HDMI connected. Compare kernel build
 IDs and image digests across builds. CPU and GPU critical trips request
 a reboot at 93 C. Hardware shutdown is set to 95 C. Panic triggers an
 immediate reboot. Only the debug build enables thermal emulation.
+
+Do not use kexec from this 6.12 kernel series on Station P1. The board
+becomes unresponsive after the kernel prints ``Bye!``, and the cause
+is unknown.
