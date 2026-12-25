@@ -185,6 +185,8 @@ static int hym8563_rtc_alarm_irq_enable(struct device *dev, unsigned int enabled
 			data |= HYM8563_CTL2_TI_TP;
 	}
 
+	/* Writing one preserves flags set since the alarm was programmed. */
+	data |= HYM8563_CTL2_AF | HYM8563_CTL2_TF;
 	return i2c_smbus_write_byte_data(client, HYM8563_CTL2, data);
 }
 
