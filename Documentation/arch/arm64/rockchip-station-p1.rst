@@ -81,5 +81,5 @@ Check the GPU and MPP nodes, both CPU policies, the two L2 cache domains
 and confirm that eMMC CQE is disabled by default. Check SDMMC pinmux
 after boot and fbdev readback with HDMI connected. Compare kernel build
 IDs and image digests across builds. CPU and GPU critical trips request
-a reboot at 95 C. Hardware shutdown is set to 110 C. Panic triggers an
+a reboot at 93 C. Hardware shutdown is set to 95 C. Panic triggers an
 immediate reboot. Only the debug build enables thermal emulation.
