@@ -6,6 +6,7 @@
 
 #include "main.h"
 #include "reg.h"
+#include "mac.h"
 #include "fw.h"
 #include "phy.h"
 #include "debug.h"
@@ -1695,7 +1696,10 @@ EXPORT_SYMBOL(rtw_parse_tbl_txpwr_lmt);
 void rtw_phy_cfg_mac(struct rtw_dev *rtwdev, const struct rtw_table *tbl,
 		     u32 addr, u32 data)
 {
-	rtw_write8(rtwdev, addr, data);
+	if (addr == REG_LDO_SWR_CTRL)
+		rtw_mac_write_ldo_swr(rtwdev, data);
+	else
+		rtw_write8(rtwdev, addr, data);
 }
 EXPORT_SYMBOL(rtw_phy_cfg_mac);
 

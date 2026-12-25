@@ -30,6 +30,7 @@
 
 void rtw_set_channel_mac(struct rtw_dev *rtwdev, u8 channel, u8 bw,
 			 u8 primary_ch_idx);
+void rtw_mac_write_ldo_swr(struct rtw_dev *rtwdev, u8 value);
 int rtw_mac_power_on(struct rtw_dev *rtwdev);
 void rtw_mac_power_off(struct rtw_dev *rtwdev);
 void rtw_write_firmware_page(struct rtw_dev *rtwdev, u32 page,

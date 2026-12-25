@@ -59,6 +59,16 @@ void rtw_set_channel_mac(struct rtw_dev *rtwdev, u8 channel, u8 bw,
 }
 EXPORT_SYMBOL(rtw_set_channel_mac);
 
+void rtw_mac_write_ldo_swr(struct rtw_dev *rtwdev, u8 value)
+{
+	/* Clearing bit 4 on RTL8723DU can break USB control transfers. */
+	if (rtwdev->chip->id == RTW_CHIP_TYPE_8723D &&
+	    rtw_hci_type(rtwdev) == RTW_HCI_TYPE_USB)
+		value |= rtw_read8(rtwdev, REG_LDO_SWR_CTRL) & BIT(4);
+
+	rtw_write8(rtwdev, REG_LDO_SWR_CTRL, value);
+}
+
 static int rtw_mac_pre_system_cfg(struct rtw_dev *rtwdev)
 {
 	unsigned int retry;
@@ -68,10 +78,8 @@ static int rtw_mac_pre_system_cfg(struct rtw_dev *rtwdev)
 	rtw_write8(rtwdev, REG_RSV_CTRL, 0);
 
 	if (rtw_chip_wcpu_11n(rtwdev)) {
-		if (rtw_read32(rtwdev, REG_SYS_CFG1) & BIT_LDO)
-			rtw_write8(rtwdev, REG_LDO_SWR_CTRL, LDO_SEL);
-		else
-			rtw_write8(rtwdev, REG_LDO_SWR_CTRL, SPS_SEL);
+		value32 = rtw_read32(rtwdev, REG_SYS_CFG1);
+		rtw_mac_write_ldo_swr(rtwdev, value32 & BIT_LDO ? LDO_SEL : SPS_SEL);
 		return 0;
 	}
 
