@@ -495,6 +495,9 @@
 		interrupts = <GIC_SPI 0 IRQ_TYPE_LEVEL_HIGH 0>;
 		clocks = <&cru HCLK_M_CRYPTO0>, <&cru HCLK_S_CRYPTO0>, <&cru SCLK_CRYPTO0>;
 		clock-names = "hclk_master", "hclk_slave", "sclk";
+		assigned-clocks = <&cru SCLK_CRYPTO0>;
+		assigned-clock-parents = <&cru PLL_GPLL>;
+		assigned-clock-rates = <198000000>;
 		resets = <&cru SRST_CRYPTO0>, <&cru SRST_CRYPTO0_S>, <&cru SRST_CRYPTO0_M>;
 		reset-names = "master", "slave", "crypto-rst";
 	};
@@ -505,6 +508,9 @@
 		interrupts = <GIC_SPI 135 IRQ_TYPE_LEVEL_HIGH 0>;
 		clocks = <&cru HCLK_M_CRYPTO1>, <&cru HCLK_S_CRYPTO1>, <&cru SCLK_CRYPTO1>;
 		clock-names = "hclk_master", "hclk_slave", "sclk";
+		assigned-clocks = <&cru SCLK_CRYPTO1>;
+		assigned-clock-parents = <&cru PLL_GPLL>;
+		assigned-clock-rates = <198000000>;
 		resets = <&cru SRST_CRYPTO1>, <&cru SRST_CRYPTO1_S>, <&cru SRST_CRYPTO1_M>;
 		reset-names = "master", "slave", "crypto-rst";
 	};
