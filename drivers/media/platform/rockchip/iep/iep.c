@@ -211,23 +211,13 @@ static int iep_job_ready(void *priv)
 {
 	struct iep_ctx *ctx = priv;
 
-	return !READ_ONCE(ctx->job_abort) &&
-	       v4l2_m2m_num_dst_bufs_ready(ctx->fh.m2m_ctx) >= 2 &&
+	return v4l2_m2m_num_dst_bufs_ready(ctx->fh.m2m_ctx) >= 2 &&
 	       v4l2_m2m_num_src_bufs_ready(ctx->fh.m2m_ctx) >= 1;
-}
-
-static void iep_job_abort(void *priv)
-{
-	struct iep_ctx *ctx = priv;
-
-	/* Do not return buffers until DMA has stopped. */
-	WRITE_ONCE(ctx->job_abort, true);
 }
 
 static const struct v4l2_m2m_ops iep_m2m_ops = {
 	.device_run	= iep_device_run,
 	.job_ready	= iep_job_ready,
-	.job_abort	= iep_job_abort,
 };
 
 static int iep_queue_setup(struct vb2_queue *vq, unsigned int *nbuffers,
@@ -334,7 +324,6 @@ static void iep_stop_streaming(struct vb2_queue *vq)
 	}
 
 	iep_queue_cleanup(vq, VB2_BUF_STATE_ERROR);
-	WRITE_ONCE(ctx->job_abort, false);
 }
 
 static const struct vb2_ops iep_qops = {
@@ -430,11 +419,6 @@ static int iep_open(struct file *file)
 
 	if (mutex_lock_interruptible(&iep->mutex))
 		return -ERESTARTSYS;
-
-	if (!video_is_registered(&iep->vfd)) {
-		mutex_unlock(&iep->mutex);
-		return -ENODEV;
-	}
 
 	ctx = kzalloc(sizeof(*ctx), GFP_KERNEL);
 	if (!ctx) {
@@ -796,10 +780,7 @@ static void iep_job_work(struct work_struct *work)
 	struct vb2_v4l2_buffer *src, *dst;
 	bool bottom = ctx->src_fmt.pix.field == V4L2_FIELD_INTERLACED_BT;
 	unsigned int i;
-	int ret = 0;
-
-	if (READ_ONCE(ctx->job_abort))
-		goto finish;
+	int ret;
 
 	/*
 	 * I4O2 straddles a frame boundary and needs a final drain. M2M has
@@ -808,15 +789,8 @@ static void iep_job_work(struct work_struct *work)
 	iep_setup_formats(ctx);
 	src = v4l2_m2m_next_src_buf(m2m);
 	for (i = 0; i < 2; i++) {
-		if (READ_ONCE(ctx->job_abort)) {
-			ret = -ECANCELED;
-			break;
-		}
-
 		dst = v4l2_m2m_next_dst_buf(m2m);
 		ret = iep_run_field(ctx, src, dst, bottom);
-		if (READ_ONCE(ctx->job_abort))
-			ret = -ECANCELED;
 		v4l2_m2m_buf_done(v4l2_m2m_dst_buf_remove(m2m),
 				  ret ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
 		if (ret)
@@ -825,7 +799,6 @@ static void iep_job_work(struct work_struct *work)
 	}
 	v4l2_m2m_buf_done(v4l2_m2m_src_buf_remove(m2m),
 			  ret ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
-finish:
 	v4l2_m2m_job_finish(iep->m2m_dev, m2m);
 }
 

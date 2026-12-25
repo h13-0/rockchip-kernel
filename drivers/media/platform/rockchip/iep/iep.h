@@ -57,7 +57,6 @@ struct iep_ctx {
 	u32 dst_sequence;
 
 	struct work_struct job_work;
-	bool job_abort;
 };
 
 struct rockchip_iep {
