@@ -160,7 +160,6 @@ static struct rk_crypto_tmp *rk_cipher_algs[] = {
 	&rk_cbc_des3_ede_alg,
 	&rk_ahash_sha1,
 	&rk_ahash_sha256,
-	&rk_ahash_md5,
 };
 
 static int rk_crypto_debugfs_show(struct seq_file *seq, void *v)

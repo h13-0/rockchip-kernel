@@ -81,9 +81,6 @@ static int zero_message_process(struct ahash_request *req)
 	case SHA256_DIGEST_SIZE:
 		memcpy(req->result, sha256_zero_message_hash, rk_digest_size);
 		break;
-	case MD5_DIGEST_SIZE:
-		memcpy(req->result, md5_zero_message_hash, rk_digest_size);
-		break;
 	default:
 		return -EINVAL;
 	}
@@ -263,9 +260,6 @@ static int rk_hash_run(struct crypto_engine *engine, void *breq)
 	case SHA256_DIGEST_SIZE:
 		rctx->mode = RK_CRYPTO_HASH_SHA256;
 		break;
-	case MD5_DIGEST_SIZE:
-		rctx->mode = RK_CRYPTO_HASH_MD5;
-		break;
 	default:
 		err = -EINVAL;
 		goto unmap;
@@ -352,7 +346,7 @@ struct rk_crypto_tmp rk_ahash_sha1 = {
 			 .base = {
 				  .cra_name = "sha1",
 				  .cra_driver_name = "rk-sha1",
-				  .cra_priority = 300,
+				  .cra_priority = 50,
 				  .cra_flags = CRYPTO_ALG_ASYNC |
 					       CRYPTO_ALG_NEED_FALLBACK,
 				  .cra_blocksize = SHA1_BLOCK_SIZE,
@@ -384,42 +378,10 @@ struct rk_crypto_tmp rk_ahash_sha256 = {
 			 .base = {
 				  .cra_name = "sha256",
 				  .cra_driver_name = "rk-sha256",
-				  .cra_priority = 300,
+				  .cra_priority = 50,
 				  .cra_flags = CRYPTO_ALG_ASYNC |
 					       CRYPTO_ALG_NEED_FALLBACK,
 				  .cra_blocksize = SHA256_BLOCK_SIZE,
-				  .cra_ctxsize = sizeof(struct rk_ahash_ctx),
-				  .cra_module = THIS_MODULE,
-			}
-		}
-	},
-	.alg.hash.op = {
-		.do_one_request = rk_hash_run,
-	},
-};
-
-struct rk_crypto_tmp rk_ahash_md5 = {
-	.type = CRYPTO_ALG_TYPE_AHASH,
-	.alg.hash.base = {
-		.init = rk_ahash_init,
-		.update = rk_ahash_update,
-		.final = rk_ahash_final,
-		.finup = rk_ahash_finup,
-		.export = rk_ahash_export,
-		.import = rk_ahash_import,
-		.digest = rk_ahash_digest,
-		.init_tfm = rk_hash_init_tfm,
-		.exit_tfm = rk_hash_exit_tfm,
-		.halg = {
-			 .digestsize = MD5_DIGEST_SIZE,
-			 .statesize = sizeof(struct md5_state),
-			 .base = {
-				  .cra_name = "md5",
-				  .cra_driver_name = "rk-md5",
-				  .cra_priority = 300,
-				  .cra_flags = CRYPTO_ALG_ASYNC |
-					       CRYPTO_ALG_NEED_FALLBACK,
-				  .cra_blocksize = SHA1_BLOCK_SIZE,
 				  .cra_ctxsize = sizeof(struct rk_ahash_ctx),
 				  .cra_module = THIS_MODULE,
 			}

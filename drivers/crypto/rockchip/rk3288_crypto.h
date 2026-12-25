@@ -7,7 +7,6 @@
 #include <crypto/internal/des.h>
 #include <crypto/internal/hash.h>
 #include <crypto/internal/skcipher.h>
-#include <crypto/md5.h>
 #include <crypto/sha1.h>
 #include <crypto/sha2.h>
 #include <linux/dma-mapping.h>
@@ -164,7 +163,6 @@
 #define RK_CRYPTO_HASH_SWAP_DO		BIT(3)
 #define RK_CRYPTO_HASH_SWAP_DI		BIT(2)
 #define RK_CRYPTO_HASH_SHA1		_SBF(0x00, 0)
-#define RK_CRYPTO_HASH_MD5		_SBF(0x01, 0)
 #define RK_CRYPTO_HASH_SHA256		_SBF(0x02, 0)
 #define RK_CRYPTO_HASH_PRNG		_SBF(0x03, 0)
 
@@ -282,7 +280,6 @@ extern struct rk_crypto_tmp rk_cbc_des3_ede_alg;
 
 extern struct rk_crypto_tmp rk_ahash_sha1;
 extern struct rk_crypto_tmp rk_ahash_sha256;
-extern struct rk_crypto_tmp rk_ahash_md5;
 
 struct rk_crypto_info *get_rk_crypto(void);
 int rk_crypto_wait_dma(struct rk_crypto_info *rk);
