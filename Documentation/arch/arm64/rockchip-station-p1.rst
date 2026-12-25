@@ -53,6 +53,7 @@ Check that the boot ID stays the same and the suspend count increases.
 Use the HYM8563 (rtc0) for timekeeping only. It still provides xin32k.
 Use the RK808 (rtc1) for all alarms, including short wakeups. Check that
 rtc0 has no wakealarm file and that alarmtimer is attached to rtc1.
+The RK808 calendar is unsynchronised. Set only relative alarms on rtc1.
 
 IEP regression checks
 =====================
@@ -83,6 +84,9 @@ after boot and fbdev readback with HDMI connected. Compare kernel build
 IDs and image digests across builds. CPU and GPU critical trips request
 a reboot at 93 C. Hardware shutdown is set to 95 C. Panic triggers an
 immediate reboot. Only the debug build enables thermal emulation.
+
+The raw noise from ``/dev/hwrng`` is biased. Do not use it directly as
+key material. Use ``/dev/random`` instead.
 
 Do not use kexec from this 6.12 kernel series on Station P1. The board
 becomes unresponsive after the kernel prints ``Bye!``, and the cause
