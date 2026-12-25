@@ -50,10 +50,9 @@ loader and wake sources have been verified. Select deep explicitly in
 /sys/power/mem_sleep for testing, then write mem to /sys/power/state.
 Check that the boot ID stays the same and the suspend count increases.
 
-The HYM8563 interrupt is falling-edge triggered. Use only pulsed timer
-interrupts on this board. Calendar alarms can hold INT low on backup
-power if Linux cannot acknowledge them. The 1 Hz timer supports up to
-255 seconds. Use the RK808 RTC for longer alarms.
+Use the HYM8563 (rtc0) for timekeeping only. It still provides xin32k.
+Use the RK808 (rtc1) for all alarms, including short wakeups. Check that
+rtc0 has no wakealarm file and that alarmtimer is attached to rtc1.
 
 IEP regression checks
 =====================
