@@ -562,6 +562,8 @@ static int hym8563_probe(struct i2c_client *client)
 	if (client->irq > 0 ||
 	    device_property_read_bool(&client->dev, "wakeup-source")) {
 		device_init_wakeup(&client->dev, true);
+	} else {
+		clear_bit(RTC_FEATURE_ALARM, hym8563->rtc->features);
 	}
 
 	/* check state of calendar information */
