@@ -26,6 +26,11 @@
 	model = "Firefly ROC-RK3399-PC-PLUS Board";
 	compatible = "firefly,roc-rk3399-pc-plus", "rockchip,rk3399";
 
+	aliases {
+		rtc0 = &hym8563;
+		rtc1 = &rk808;
+	};
+
 	reserved-memory {
 		#address-cells = <2>;
 		#size-cells = <2>;
