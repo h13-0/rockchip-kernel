@@ -14,7 +14,6 @@
 #include <linux/i2c.h>
 #include <linux/irq.h>
 #include <linux/bcd.h>
-#include <linux/of.h>
 #include <linux/rtc.h>
 
 #define HYM8563_CTL1		0x00
@@ -85,8 +84,7 @@ struct hym8563 {
 #ifdef CONFIG_COMMON_CLK
 	struct clk_hw		clkout_hw;
 #endif
-	bool pulse_only;
-	bool use_timer;
+	int alarm_or_timer_irq;
 	int alarm_tm_sec;
 };
 
@@ -179,9 +177,7 @@ static int hym8563_rtc_alarm_irq_enable(struct device *dev, unsigned int enabled
 	if (!enabled)
 		return hym8563_stop_alarm(client);
 
-	if (hym8563->pulse_only) {
-		data = HYM8563_CTL2_TIE | HYM8563_CTL2_TI_TP;
-	} else if (hym8563->use_timer) {
+	if (hym8563->alarm_or_timer_irq) {
 		data = HYM8563_CTL2_TIE;
 		/* Pulse INT on falling-edge inputs instead of holding it low. */
 		if (client->irq > 0 &&
@@ -252,11 +248,9 @@ static int hym8563_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
 
 	if (interval <= 0)
 		return -ETIME;
-	if (hym8563->pulse_only && interval > HYM8563_TMR_MAXCNT)
-		return -ERANGE;
 
 	hym8563->alarm_tm_sec = alm_tm->tm_sec;
-	hym8563->use_timer = hym8563->pulse_only || interval < HYM8563_TMR_MAXCNT;
+	hym8563->alarm_or_timer_irq = interval < HYM8563_TMR_MAXCNT;
 
 	buf[0] = (alm_tm->tm_min < 60 && alm_tm->tm_min >= 0) ?
 			bin2bcd(alm_tm->tm_min) : HYM8563_ALM_BIT_DISABLE;
@@ -274,7 +268,7 @@ static int hym8563_rtc_set_alarm(struct device *dev, struct rtc_wkalrm *alm)
 	if (ret < 0)
 		return ret;
 
-	if (hym8563->use_timer) {
+	if (hym8563->alarm_or_timer_irq) {
 		ret = i2c_smbus_write_byte_data(client, HYM8563_TMR_CNT, interval);
 		if (ret < 0)
 			return ret;
@@ -541,12 +535,6 @@ static int hym8563_probe(struct i2c_client *client)
 
 	hym8563->client = client;
 	i2c_set_clientdata(client, hym8563);
-
-	/* A calendar alarm can hold INT low across a Station P1 power cycle. */
-	if (of_machine_is_compatible("firefly,roc-rk3399-pc-plus")) {
-		hym8563->pulse_only = true;
-		hym8563->rtc->alarm_offset_max = HYM8563_TMR_MAXCNT;
-	}
 
 	ret = hym8563_init_device(client);
 	if (ret) {
